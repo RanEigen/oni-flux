@@ -39,6 +39,13 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(heat-step-test src/heat_step.cpp tests/heat_step.cpp)
+    target_include_directories(heat-step-test PRIVATE src)
+    target_compile_features(heat-step-test PRIVATE cxx_std_23)
+    set_target_properties(heat-step-test PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_options(heat-step-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME heat-step COMMAND heat-step-test)
+
     add_test(NAME sim-replay-reject-abi-layout
         COMMAND ${CMAKE_COMMAND} -DCOMPILER=${CMAKE_CXX_COMPILER}
             -DHEADER=${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp
