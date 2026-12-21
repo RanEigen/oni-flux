@@ -10,7 +10,7 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       haskell = pkgs.haskellPackages.ghcWithPackages (h: [ h.shake h.QuickCheck ]);
-      common = [ pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.zlib haskell ];
+      common = [ pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.zlib pkgs.openssl haskell ];
       cudaPkgs = import nixpkgs {
         inherit system;
         config.allowUnfreePredicate = p: builtins.elem (pkgs.lib.getName p) [

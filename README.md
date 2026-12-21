@@ -2,7 +2,7 @@
 
 面向《缺氧》（Oxygen Not Included）的 CUDA GPU 物理计算引擎研究项目。目标是在 GPU 上执行**单星球内部**的大规模物理模拟，尽可能保持原版行为，研究浮点误差、长期传播和离散事件分歧，最终提供可替代原版 SimDLL 的兼容接口。
 
-当前已完成开发环境基础验收：有开发环境定义、贡献指令、研究路线及 CUDA 环境冒烟测试，**尚无物理引擎、离线加载器、CMake 工程、Shakefile 或物理测试套件**。数学正确、行为兼容、逐位相等、容差一致和长期稳定是不同结论，必须分别验证。
+当前已完成开发环境基础验收，并有 C++23/CMake 原版 SimDLL 最小离线加载器：校验 Linux 库指纹和导出，完成初始化、4×4 网格分配与关闭。**尚无有效物理步进、快照验收、完整回放、Shakefile 或物理测试套件**；缺少同 build 的真实初始化表，阶段 2 尚未完成。数学正确、行为兼容、逐位相等、容差一致和长期稳定是不同结论，必须分别验证。
 
 ## 技术栈与目录
 
@@ -14,7 +14,7 @@
 | CMake / Ninja | 原生编译、链接与后续 CTest 集成 |
 | Nix Flake | CPU 默认环境及独立启用的 CUDA 工具链 |
 
-Rust/Python 仅复用外部参考项目或历史工具，不新增独立子系统。Shake 调用 CMake，不重写编译依赖管理。当前文件为 `AGENTS.md`、`README.md`、`ROADMAP.md`、`.codex/config.toml`、`flake.nix`、`flake.lock` 和 `.gitignore`；`tests/cuda_smoke.cu` 为 CUDA 环境冒烟；其他源码、基准及公开样本目录在确有代码时建立。
+Rust/Python 仅复用外部参考项目或历史工具，不新增独立子系统。Shake 调用 CMake，不重写编译依赖管理。`src/sim_init.cpp` 是加载器；`tests/` 包含原生 ABI 合成测试和 CUDA 环境冒烟；`docs/simdll-init.md` 说明调用边界与私有验证。其他源码、基准及公开样本目录在确有代码时建立。
 
 ## NixOS 开发环境
 
@@ -41,7 +41,17 @@ nix develop path:. --command ghc -e \
   'Test.QuickCheck.quickCheck (\(x :: Integer) -> x + 0 == x)' -XScopedTypeVariables -package QuickCheck
 ```
 
-尚无项目构建目标，因此当前不提供虚假的 `cmake --build`、`ctest` 或 Shake 目标。后续加入真实离线加载器时补齐构建及回归命令。
+### 离线加载器与日常测试
+
+```sh
+nix develop path:. --no-update-lock-file --command cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+nix develop path:. --no-update-lock-file --command cmake --build build
+nix develop path:. --no-update-lock-file --command ctest --test-dir build --output-on-failure
+```
+
+默认 CMake 工程仅启用 C++23，不依赖 CUDA 或游戏。OpenSSL libcrypto 仅用于成熟 SHA-256 实现，不自行编写哈希算法。8 项合成测试验证加载器和失败路径，不验证原版物理。真实库通过命令行显式提供路径、已确认哈希、build 标签及新的私有报告文件名；完整命令见 [离线初始化说明](docs/simdll-init.md)。
+
+本机原版库已在三个独立进程中完成初始化/分配/关闭。缺少真实初始化表时，PrepareGameData 与快照探测会在原库内崩溃，默认程序因此不调用它们，报告物理验证步数为 0。没有启动游戏或修改安装文件；详细报告留在忽略的 `local/`，不提交实验数据。
 
 ### CUDA 环境冒烟
 

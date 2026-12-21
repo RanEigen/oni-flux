@@ -10,7 +10,7 @@
 
 ## 目标与工作起点
 
-每次任务开始先阅读 `README.md` 和 `ROADMAP.md` 的相关章节，并检查 `git status`。ONI-Flux 研究单星球内部 CUDA 物理计算，最终替代 ONI 原版 SimDLL；当前仅初始化，禁止把规划写成已实现能力。
+每次任务开始先阅读 `README.md` 和 `ROADMAP.md` 的相关章节，并检查 `git status`。ONI-Flux 研究单星球内部 CUDA 物理计算，最终替代 ONI 原版 SimDLL；当前能力以 README 为准，禁止把规划写成已实现能力。
 
 ## 技术栈与结构
 
@@ -18,7 +18,7 @@ C++23 负责核心、CPU 后端、原生接口、解析及基准；CUDA C++ 负�
 
 ## 开发命令与风格
 
-使用 `nix develop`，GPU 按需使用 `nix develop .#cuda`；实际可用性及 `tests/cuda_smoke.cu` 环境测试命令见 README。尚无 CMake 工程、Shakefile 或物理测试套件，不虚构构建命令。C++/CUDA 使用四空格、RAII、显式所有权，类型 `PascalCase`、函数及文件 `snake_case`；Haskell 使用两空格、模块 `PascalCase`、函数 `camelCase`。引入代码时确定格式配置；目前无强制 formatter。禁止未经验证启用 fast-math 或改变 FMA、舍入、归约顺序。
+使用 `nix develop`，GPU 按需使用 `nix develop .#cuda`；CMake/CTest 及 `tests/cuda_smoke.cu` 命令见 README。默认测试不依赖游戏或 CUDA；真实库与报告仅放私有路径。尚无 Shakefile 或物理测试套件，不虚构构建命令。C++/CUDA 使用四空格、RAII、显式所有权，类型 `PascalCase`、函数及文件 `snake_case`；Haskell 使用两空格、模块 `PascalCase`、函数 `camelCase`。引入代码时确定格式配置；目前无强制 formatter。禁止未经验证启用 fast-math 或改变 FMA、舍入、归约顺序。
 
 ## 数值正确性与测试
 
