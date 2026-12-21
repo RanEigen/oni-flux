@@ -33,4 +33,23 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_sim_init.cmake)
         set_tests_properties(sim-init-${case} PROPERTIES TIMEOUT 15)
     endforeach()
+    find_program(GDB_EXECUTABLE gdb REQUIRED)
+    add_library(sim-capture-fixture SHARED tests/capture_fixture.cpp)
+    target_compile_features(sim-capture-fixture PRIVATE cxx_std_23)
+    # Keep the synthetic C-export calls available to the debugger.
+    target_compile_options(sim-capture-fixture PRIVATE -g -O0)
+    add_executable(sim-capture-driver tests/capture_driver.cpp)
+    target_compile_features(sim-capture-driver PRIVATE cxx_std_23)
+    target_link_libraries(sim-capture-driver PRIVATE ${CMAKE_DL_LIBS})
+    foreach(case IN ITEMS valid valid_detach incomplete invalid reinitialize hash_mismatch crash)
+        add_test(NAME setup-capture-${case}
+            COMMAND ${CMAKE_COMMAND}
+                -DDRIVER=$<TARGET_FILE:sim-capture-driver>
+                -DLIBRARY=$<TARGET_FILE:sim-capture-fixture>
+                -DCASE=${case} -DGDB=${GDB_EXECUTABLE}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-capture-${case}
+                -DCAPTURE_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tools/capture_setup.cmake
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_setup_capture.cmake)
+        set_tests_properties(setup-capture-${case} PROPERTIES TIMEOUT 20)
+    endforeach()
 endif()

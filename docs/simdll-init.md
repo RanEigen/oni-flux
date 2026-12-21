@@ -20,7 +20,7 @@ nix develop path:. --no-update-lock-file --command cmake --build build
 nix develop path:. --no-update-lock-file --command ctest --test-dir build --output-on-failure
 ```
 
-默认 8 项测试只加载本项目编译的合成 ABI fixture，不依赖游戏或 GPU。它们检查生命周期顺序、10 字节分配消息、错误输入、缺失符号、回调、空返回值和文件覆盖保护。fixture 绝不代表原版物理行为。
+加载器的 8 项测试只加载本项目编译的合成 ABI fixture，不依赖游戏或 GPU。它们检查生命周期顺序、10 字节分配消息、错误输入、缺失符号、回调、空返回值和文件覆盖保护。另有 7 项 GDB 采集入口测试，默认 CTest 合计 15 项。fixture 绝不代表原版物理行为。
 
 ## 私有原版库验证
 
@@ -53,7 +53,9 @@ nix develop path:. --no-update-lock-file --command timeout 15s \
 
 这些观察不证明原版有缺陷，反映初始化上下文不完整，不能继续用这个输入作步进或快照验收。探测代码与诊断仅留在忽略的 `.cache/sim-probe/`，默认加载器不包含这些调用。
 
-用户确认目前没有同 build 的录制资料。下一步需要取得真实 `Elements_CreateTable`、`Disease_CreateTable` 及其初始化顺序、游戏内部 build 和布局证据；之后再实现带输入哈希的消息回放、快照与一次有效数据发布。不能手造物性表后将合成测试作为真实物理通过，也不能仅凭返回指针声称内部 `UpdateData` 已执行。
+首次初始化验证时用户尚无录制资料。后续经授权的一次性采集已取得真实 `Elements_CreateTable`、`Disease_CreateTable` 及其先后顺序，并确认本机 build 和结构布局；仍缺完整真实初始网格和帧输入。不能手造物性表后将合成测试作为真实物理通过，也不能仅凭返回指针声称内部 `UpdateData` 已执行。
+
+采集入口、实际结果及私有探索性快照/发布验证见 [初始化表采集](setup-capture.md)。正式加载器默认行为保持不变，仍不回放表、读取快照或调用 PrepareGameData；这些能力尚待接入可维护的原生入口。
 
 ## 参考及复用审计
 

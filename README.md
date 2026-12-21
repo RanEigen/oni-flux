@@ -49,9 +49,13 @@ nix develop path:. --no-update-lock-file --command cmake --build build
 nix develop path:. --no-update-lock-file --command ctest --test-dir build --output-on-failure
 ```
 
-默认 CMake 工程仅启用 C++23，不依赖 CUDA 或游戏。OpenSSL libcrypto 仅用于成熟 SHA-256 实现，不自行编写哈希算法。8 项合成测试验证加载器和失败路径，不验证原版物理。真实库通过命令行显式提供路径、已确认哈希、build 标签及新的私有报告文件名；完整命令见 [离线初始化说明](docs/simdll-init.md)。
+默认 CMake 工程仅启用 C++23，不依赖 CUDA 或游戏。OpenSSL libcrypto 仅用于成熟 SHA-256 实现，不自行编写哈希算法。15 项合成测试验证加载器、失败路径及 GDB 采集入口，不验证原版物理；Nix shell 提供 GDB。真实库通过命令行显式提供路径、已确认哈希、build 标签及新的私有报告文件名；完整命令见 [离线初始化说明](docs/simdll-init.md)。
 
-本机原版库已在三个独立进程中完成初始化/分配/关闭。缺少真实初始化表时，PrepareGameData 与快照探测会在原库内崩溃，默认程序因此不调用它们，报告物理验证步数为 0。没有启动游戏或修改安装文件；详细报告留在忽略的 `local/`，不提交实验数据。
+本机原版库已在三个独立进程中完成初始化/分配/关闭。缺少真实初始化表时，PrepareGameData 与快照探测会在原库内崩溃，默认程序因此不调用它们，报告物理验证步数为 0。该离线检查不启动游戏；详细报告留在忽略的 `local/`，不提交实验数据。
+
+已完成[一次性真实表采集](docs/setup-capture.md)：经用户授权启动游戏并新建世界，GDB 导出同一会话的元素/病菌表、固定指纹并自动脱离，确认版本 `U60-766861-SCRPAN`。可选 `capture` shell 提供图形库及 patchelf，主程序副本及所有数据留在私有目录，安装文件不改动。
+
+私有探针在真实表和显式填充的合成真空网格上，已三次完成快照读取及两次 PrepareGameData；这是零时间、空区域发布，不是完整真实网格回放，物理验证步数仍为 0。正式 `oni-sim-init` 行为保持仅初始化；下一步再接入受限回放及完整真实输入。
 
 ### CUDA 环境冒烟
 
