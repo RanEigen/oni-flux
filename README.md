@@ -2,7 +2,7 @@
 
 面向《缺氧》（Oxygen Not Included）的 CUDA GPU 物理计算引擎研究项目。目标是在 GPU 上执行**单星球内部**的大规模物理模拟，尽可能保持原版行为，研究浮点误差、长期传播和离散事件分歧，最终提供可替代原版 SimDLL 的兼容接口。
 
-当前已完成开发环境基础验收，并有 C++23/CMake 原版 SimDLL 最小离线加载器：校验 Linux 库指纹和导出，完成初始化、4×4 网格分配与关闭。**尚无有效物理步进、快照验收、完整回放、Shakefile 或物理测试套件**；缺少同 build 的真实初始化表，阶段 2 尚未完成。数学正确、行为兼容、逐位相等、容差一致和长期稳定是不同结论，必须分别验证。
+当前已有 C++23/CMake 原版 SimDLL 离线初始化和受限回放入口；真实表已采集，合成真空网格上的静态快照与零时间数据发布已通过验证。**尚无完整真实网格/帧回放、真实物理步进、Shakefile 或物理测试套件**，阶段 2 尚未完成。数学正确、行为兼容、逐位相等、容差一致和长期稳定必须分别验证。
 
 ## 技术栈与目录
 
@@ -14,7 +14,7 @@
 | CMake / Ninja | 原生编译、链接与后续 CTest 集成 |
 | Nix Flake | CPU 默认环境及独立启用的 CUDA 工具链 |
 
-Rust/Python 仅复用外部参考项目或历史工具，不新增独立子系统。Shake 调用 CMake，不重写编译依赖管理。`src/sim_init.cpp` 是加载器；`tests/` 包含原生 ABI 合成测试和 CUDA 环境冒烟；`docs/simdll-init.md` 说明调用边界与私有验证。其他源码、基准及公开样本目录在确有代码时建立。
+Rust/Python 仅复用外部参考项目或历史工具，不新增独立子系统。Shake 调用 CMake，不重写编译依赖管理。`src/sim_init.cpp` 是初始化入口，`src/sim_replay.cpp` 是受限回放入口；`tests/` 包含合成 ABI/采集/回放测试和 CUDA 冒烟；`docs/` 记录调用边界与私有验证。其他目录按实际需求建立。
 
 ## NixOS 开发环境
 
@@ -49,13 +49,13 @@ nix develop path:. --no-update-lock-file --command cmake --build build
 nix develop path:. --no-update-lock-file --command ctest --test-dir build --output-on-failure
 ```
 
-默认 CMake 工程仅启用 C++23，不依赖 CUDA 或游戏。OpenSSL libcrypto 仅用于成熟 SHA-256 实现，不自行编写哈希算法。15 项合成测试验证加载器、失败路径及 GDB 采集入口，不验证原版物理；Nix shell 提供 GDB。真实库通过命令行显式提供路径、已确认哈希、build 标签及新的私有报告文件名；完整命令见 [离线初始化说明](docs/simdll-init.md)。
+默认 CMake 工程仅启用 C++23，不依赖 CUDA 或游戏。OpenSSL libcrypto 用于成熟 SHA-256 实现。31 项合成测试验证加载器、失败路径、GDB 采集和受限回放，不验证原版物理；Nix shell 提供 GDB。真实库通过命令行显式提供路径、预期哈希、build 标签及新报告文件名；见 [离线初始化说明](docs/simdll-init.md)。
 
 本机原版库已在三个独立进程中完成初始化/分配/关闭。缺少真实初始化表时，PrepareGameData 与快照探测会在原库内崩溃，默认程序因此不调用它们，报告物理验证步数为 0。该离线检查不启动游戏；详细报告留在忽略的 `local/`，不提交实验数据。
 
 已完成[一次性真实表采集](docs/setup-capture.md)：经用户授权启动游戏并新建世界，GDB 导出同一会话的元素/病菌表、固定指纹并自动脱离，确认版本 `U60-766861-SCRPAN`。可选 `capture` shell 提供图形库及 patchelf，主程序副本及所有数据留在私有目录，安装文件不改动。
 
-私有探针在真实表和显式填充的合成真空网格上，已三次完成快照读取及两次 PrepareGameData；这是零时间、空区域发布，不是完整真实网格回放，物理验证步数仍为 0。正式 `oni-sim-init` 行为保持仅初始化；下一步再接入受限回放及完整真实输入。
+该流程现已接入正式 [oni-sim-replay](docs/simdll-replay.md)：显式配置私有 ABI 头后才构建真实目标，编译校验布局并固定 ABI 指纹。真实库三个独立进程的完整报告一致，每个进程两份静态快照逐字节一致；两次 PrepareGameData 只验证发布计数。这是零时间、空区域的合成真空网格，物理验证步数仍为 0；`oni-sim-init` 保持仅初始化。
 
 ### CUDA 环境冒烟
 

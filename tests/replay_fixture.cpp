@@ -1,0 +1,93 @@
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+int state = 0;
+int reads = 0;
+int update = 0;
+bool saving = false;
+void (*callback)(int, void*) = nullptr;
+std::array<unsigned char, 1325> snapshot{};
+void require(bool value) { if (!value) std::abort(); }
+std::uint32_t word(const unsigned char* data) { std::uint32_t v; std::memcpy(&v, data, 4); return v; }
+void put(std::size_t offset, std::uint32_t value) { std::memcpy(snapshot.data() + offset, &value, 4); }
+}
+extern "C" {
+void SIM_Initialize(void (*fn)(int, void*)) {
+    require(state == 0 && fn != nullptr);
+    callback = fn;
+    state = 1;
+}
+void SIM_Shutdown() {
+    require(state >= 1 && state <= 8 && !saving);
+    state = 9;
+}
+void* SIM_HandleMessage(int id, int length, const unsigned char* bytes) {
+    require(bytes != nullptr);
+    if (id == 1108437482) {
+        require(state == 1 && length == 168 && word(bytes) == 1 && word(bytes + 4) == 758759285);
+        state = 2;
+    } else if (id == 825301935) {
+        require(state == 2 && length == 4 && word(bytes) == 0);
+        state = 3;
+    } else if (id == 2062421945) {
+        require(state == 3 && length == 654 && word(bytes) == 4 && word(bytes + 4) == 4);
+        require(word(bytes + 8) == 12345 && bytes[12] == 0 && bytes[13] == 1);
+        for (int i = 0; i < 16; ++i) {
+            const auto* cell = bytes + 14 + i * 16;
+            require(cell[0] == 0 && cell[1] == 0 && cell[3] == 255 && word(cell + 8) == 0 && word(cell + 12) == 0);
+            require(bytes[14 + 16 * 16 + i * 12] == 255);
+            require(word(bytes + 14 + 16 * (16 + 12) + i * 12) == 0);
+        }
+        state = 4;
+#ifdef REPLAY_callback
+        callback(0, nullptr);
+#endif
+    } else if (id == -931446686) {
+        require(state == 4 && reads == 2 && !saving && length == 4 && word(bytes) == 0);
+        state = 5;
+        return &update;
+    } else if (id == -775326397) {
+        require(state == 5 && length == 28);
+        for (int i = 0; i < length; ++i) require(bytes[i] == 0);
+        state = 6;
+    } else if (id == 1078620451) {
+        require((state == 6 || state == 7) && length == 16);
+        for (int i = 0; i < length; ++i) require(bytes[i] == 0);
+        update = state == 6 ? 1 : 0;
+        ++state;
+#ifdef REPLAY_null_update
+        return nullptr;
+#endif
+#ifdef REPLAY_counter
+        update = 2;
+#endif
+        return &update;
+    } else require(false);
+    return nullptr;
+}
+void* SIM_BeginSave(int* size, int x, int y) {
+    require(state == 4 && !saving && x == 0 && y == 0);
+    saving = true;
+    ++reads;
+    snapshot.fill(0);
+    std::memcpy(snapshot.data(), "SIMSAVE\0", 8);
+    put(8, 15); put(12, 6); put(16, 6);
+    *size = snapshot.size();
+#ifdef REPLAY_snapshot_size
+    *size = -1;
+#endif
+#ifdef REPLAY_snapshot_header
+    put(8, 14);
+#endif
+#ifdef REPLAY_snapshot_change
+    snapshot[30] = static_cast<unsigned char>(reads);
+#endif
+    return snapshot.data();
+}
+void SIM_EndSave() { require(saving); saving = false; }
+// Checks error-path cleanup as well as the successful path.
+__attribute__((destructor)) void check_cleanup() { require(state == 0 || state == 9); }
+}

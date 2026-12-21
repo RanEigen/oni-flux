@@ -20,7 +20,7 @@ nix develop path:. --no-update-lock-file --command cmake --build build
 nix develop path:. --no-update-lock-file --command ctest --test-dir build --output-on-failure
 ```
 
-加载器的 8 项测试只加载本项目编译的合成 ABI fixture，不依赖游戏或 GPU。它们检查生命周期顺序、10 字节分配消息、错误输入、缺失符号、回调、空返回值和文件覆盖保护。另有 7 项 GDB 采集入口测试，默认 CTest 合计 15 项。fixture 绝不代表原版物理行为。
+加载器的 8 项测试只加载本项目编译的合成 ABI fixture，不依赖游戏或 GPU。另有 7 项 GDB 采集及 16 项受限回放测试，默认 CTest 合计 31 项。fixture 绝不代表原版物理行为。
 
 ## 私有原版库验证
 
@@ -55,7 +55,7 @@ nix develop path:. --no-update-lock-file --command timeout 15s \
 
 首次初始化验证时用户尚无录制资料。后续经授权的一次性采集已取得真实 `Elements_CreateTable`、`Disease_CreateTable` 及其先后顺序，并确认本机 build 和结构布局；仍缺完整真实初始网格和帧输入。不能手造物性表后将合成测试作为真实物理通过，也不能仅凭返回指针声称内部 `UpdateData` 已执行。
 
-采集入口、实际结果及私有探索性快照/发布验证见 [初始化表采集](setup-capture.md)。正式加载器默认行为保持不变，仍不回放表、读取快照或调用 PrepareGameData；这些能力尚待接入可维护的原生入口。
+采集及探索过程见 [初始化表采集](setup-capture.md)。`oni-sim-init` 行为保持不变；快照与零时间发布校验已接入单独的 [oni-sim-replay](simdll-replay.md)，须显式提供私有 ABI 证据后构建。
 
 ## 参考及复用审计
 

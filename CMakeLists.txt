@@ -12,8 +12,57 @@ set_target_properties(oni-sim-init PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_options(oni-sim-init PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(oni-sim-init PRIVATE OpenSSL::Crypto ${CMAKE_DL_LIBS})
 
+function(add_replay_tool name header kind)
+    get_filename_component(header "${header}" REALPATH)
+    file(SHA256 "${header}" fingerprint)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${header}")
+    add_executable(${name} src/sim_replay.cpp src/abi_check.cpp)
+    target_compile_features(${name} PRIVATE cxx_std_23)
+    set_target_properties(${name} PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_definitions(${name} PRIVATE
+        ONI_SIM_ABI_HEADER="${header}" ONI_ABI_SHA256="${fingerprint}" ONI_ABI_KIND="${kind}")
+    target_link_libraries(${name} PRIVATE OpenSSL::Crypto ${CMAKE_DL_LIBS})
+endfunction()
+
+# No game-derived header is required by the default build or its tests.
+set(ONI_SIM_ABI_HEADER "" CACHE FILEPATH "Private metadata header for the real replay target")
+if(ONI_SIM_ABI_HEADER)
+    add_replay_tool(oni-sim-replay "${ONI_SIM_ABI_HEADER}" private-metadata)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME sim-replay-reject-abi-layout
+        COMMAND ${CMAKE_COMMAND} -DCOMPILER=${CMAKE_CXX_COMPILER}
+            -DHEADER=${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/abi_check.cpp
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-wrong-abi
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_abi_rejection.cmake)
+    set_tests_properties(sim-replay-reject-abi-layout PROPERTIES TIMEOUT 15)
+    add_replay_tool(sim-replay-test "${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp" synthetic-fixture)
+    add_executable(sim-replay-inputs tests/replay_inputs.cpp)
+    target_compile_features(sim-replay-inputs PRIVATE cxx_std_23)
+    foreach(variant IN ITEMS valid snapshot_size snapshot_header snapshot_change null_update counter callback)
+        add_library(replay-fixture-${variant} SHARED tests/replay_fixture.cpp)
+        target_compile_features(replay-fixture-${variant} PRIVATE cxx_std_23)
+        target_compile_definitions(replay-fixture-${variant} PRIVATE REPLAY_${variant}=1)
+    endforeach()
+    foreach(case IN ITEMS valid abi_mismatch elements_hash diseases_hash oversized_count truncated_elements
+            missing_vacuum empty_diseases snapshot_size snapshot_header snapshot_change null_update counter callback existing_report)
+        set(variant valid)
+        if(case MATCHES "^(snapshot_size|snapshot_header|snapshot_change|null_update|counter|callback)$")
+            set(variant ${case})
+        endif()
+        add_test(NAME sim-replay-${case}
+            COMMAND ${CMAKE_COMMAND} -DREPLAY=$<TARGET_FILE:sim-replay-test>
+                -DLIBRARY=$<TARGET_FILE:replay-fixture-${variant}>
+                -DWRITER=$<TARGET_FILE:sim-replay-inputs>
+                -DABI_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-replay-${case} -DCASE=${case}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_sim_replay.cmake)
+        set_tests_properties(sim-replay-${case} PROPERTIES TIMEOUT 15)
+    endforeach()
     foreach(variant IN ITEMS valid missing callback null)
         add_library(sim-fixture-${variant} SHARED tests/sim_fixture.cpp)
         target_compile_features(sim-fixture-${variant} PRIVATE cxx_std_23)
