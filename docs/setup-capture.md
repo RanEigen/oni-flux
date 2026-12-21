@@ -83,3 +83,5 @@ ID 按游戏使用的 SDBMLower 命名规则确定；真实运行仍须检查命
 探针只做零时间、空区域发布，**真实物理验证步数仍为 0**，不证明真实场景正确性、长期一致性或性能。原始诊断保留在忽略的 `.cache/sim-probe/`；该流程后续已接入正式 [受限回放入口](simdll-replay.md)，并通过三个独立原版库进程验证。仍须取得完整真实初始网格及调用序列，阶段 2 未全部完成。
 
 GDB 导出命令依据 [GNU GDB 官方说明](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Dump_002fRestore-Files.html)。此实现未复制 oni-lab 源码；其代码复用许可仍待确认。
+
+默认行为仍为两张表后停止。需要网格和首帧时，使用新增的[首帧输入模式](first-frame-inputs.md)；它延长采集窗口，但不会把输入结构检查当作原版输出比较或物理验收。

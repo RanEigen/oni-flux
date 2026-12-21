@@ -20,7 +20,7 @@ nix develop path:. --no-update-lock-file --command cmake --build build
 nix develop path:. --no-update-lock-file --command ctest --test-dir build --output-on-failure
 ```
 
-加载器的 8 项测试只加载本项目编译的合成 ABI fixture，不依赖游戏或 GPU。另有 7 项 GDB 采集及 16 项受限回放测试，默认 CTest 合计 31 项。fixture 绝不代表原版物理行为。
+加载器的 8 项测试只加载本项目编译的合成 ABI fixture，不依赖游戏或 GPU。另有 7 项表采集、16 项受限回放和 10 项首帧输入采集测试，默认 CTest 合计 41 项。fixture 绝不代表原版物理行为。
 
 ## 私有原版库验证
 

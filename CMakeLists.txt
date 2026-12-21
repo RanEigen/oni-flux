@@ -12,6 +12,12 @@ set_target_properties(oni-sim-init PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_options(oni-sim-init PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(oni-sim-init PRIVATE OpenSSL::Crypto ${CMAKE_DL_LIBS})
 
+add_executable(oni-validate-frame-inputs src/validate_frame_inputs.cpp)
+target_compile_features(oni-validate-frame-inputs PRIVATE cxx_std_23)
+set_target_properties(oni-validate-frame-inputs PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_options(oni-validate-frame-inputs PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(oni-validate-frame-inputs PRIVATE OpenSSL::Crypto)
+
 function(add_replay_tool name header kind)
     get_filename_component(header "${header}" REALPATH)
     file(SHA256 "${header}" fingerprint)
@@ -100,5 +106,16 @@ if(BUILD_TESTING)
                 -DCAPTURE_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tools/capture_setup.cmake
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_setup_capture.cmake)
         set_tests_properties(setup-capture-${case} PROPERTIES TIMEOUT 20)
+    endforeach()
+    foreach(case IN ITEMS frame_valid frame_unknown frame_truncated frame_bad_visibility
+            frame_zero_time frame_missing frame_order frame_order_detach frame_reinitialize frame_nan)
+        add_test(NAME first-frame-capture-${case}
+            COMMAND ${CMAKE_COMMAND} -DDRIVER=$<TARGET_FILE:sim-capture-driver>
+                -DLIBRARY=$<TARGET_FILE:sim-capture-fixture> -DCASE=${case}
+                -DGDB=${GDB_EXECUTABLE} -DVALIDATOR=$<TARGET_FILE:oni-validate-frame-inputs>
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-first-frame-${case}
+                -DCAPTURE_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tools/capture_setup.cmake
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_capture.cmake)
+        set_tests_properties(first-frame-capture-${case} PROPERTIES TIMEOUT 30)
     endforeach()
 endif()
