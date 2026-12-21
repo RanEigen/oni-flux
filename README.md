@@ -1,176 +1,90 @@
 # ONI-Flux
 
-*A GPU-accelerated physics simulation engine for Oxygen Not Included.*
+面向《缺氧》（Oxygen Not Included）的 CUDA GPU 物理计算引擎研究项目。目标是在 GPU 上执行**单星球内部**的大规模物理模拟，尽可能保持原版行为，研究浮点误差、长期传播和离散事件分歧，最终提供可替代原版 SimDLL 的兼容接口。
 
-ONI-Flux 是一个面向《缺氧》（Oxygen Not Included）的高性能物理计算引擎研究项目，旨在通过 CUDA 实现物理模拟的 GPU 并行化，在控制数值误差、保持游戏物理行为的前提下，提高大规模网格模拟的计算效率。
+当前已完成开发环境基础验收：有开发环境定义、贡献指令、研究路线及 CUDA 环境冒烟测试，**尚无物理引擎、离线加载器、CMake 工程、Shakefile 或物理测试套件**。数学正确、行为兼容、逐位相等、容差一致和长期稳定是不同结论，必须分别验证。
 
-目前处于研究与早期开发阶段，尚不是可以直接替换原版 SimDLL 的完整引擎。
+## 技术栈与目录
 
-## Objectives | 项目目标
-
-- 实现独立于游戏引擎的物理模拟计算。
-- 将单星球内部的物理计算迁移至 GPU。
-- 保持原版物理行为，研究数值误差及长期稳定性。
-- 建立统一的 CPU/GPU 正确性与性能验证体系。
-- 实现可复现的离线模拟实验。
-- 最终接入《缺氧》，提供兼容的 CUDA 加速模拟后端。
-
-## Architecture | 项目架构
-
-```text
-           Haskell
-    Experiment & Validation
-               │
-               ▼
-      C++ Simulation Core
-          ┌────┴────┐
-          ▼         ▼
-     CPU Backend  CUDA Backend
-          │         │
-          └────┬────┘
-               ▼
-      Game Compatibility Layer
-               │
-               ▼
-      Oxygen Not Included
-```
-
-## Technology Stack | 技术栈
-
-| Technology | Responsibility |
+| 技术 | 职责 |
 |---|---|
-| C++23 | 核心数据结构、CPU 求解器、原生接口 |
-| CUDA C++ | GPU 数值计算、并行算法、显存管理 |
-| Haskell | 数学参考模型、性质测试、实验编排 |
-| Shake | 实验任务及构建依赖管理 |
-| CMake | C++ / CUDA 编译与链接 |
-| Nix Flake | 可复现开发环境 |
+| C++23 | 核心、CPU 参考后端、原生接口、数据解析和性能测试 |
+| CUDA C++ | Kernel、显存管理与并行计算；设备标准按实际工具链选择 |
+| Haskell | 数学参考、QuickCheck 性质测试、实验描述与 Shake 编排 |
+| CMake / Ninja | 原生编译、链接与后续 CTest 集成 |
+| Nix Flake | CPU 默认环境及独立启用的 CUDA 工具链 |
 
-CUDA 设备代码采用实际工具链支持的语言标准。
+Rust/Python 仅复用外部参考项目或历史工具，不新增独立子系统。Shake 调用 CMake，不重写编译依赖管理。当前文件为 `AGENTS.md`、`README.md`、`ROADMAP.md`、`.codex/config.toml`、`flake.nix`、`flake.lock` 和 `.gitignore`；`tests/cuda_smoke.cu` 为 CUDA 环境冒烟；其他源码、基准及公开样本目录在确有代码时建立。
 
-Rust 仅作为外部参考实现的语言，不作为本项目的主要开发语言。
+## NixOS 开发环境
 
-## Research | 研究内容
+Flake 固定初始化时系统 registry 的 nixpkgs 提交 `278fc0985ac9e8660f513971a9192699f0b63dd1`，使用公开 GitHub 地址以避免持久化机器专属 store 路径；没有另引 nixpkgs 分支或 flake-utils。仅声明已检查的 `x86_64-linux`。CPU shell 不评估或拉取 CUDA，CUDA shell 仅允许所需 NVIDIA 工具链包的非自由许可。
 
-### Numerical Methods
-
-- 热传导与能量交换
-- 气体压力及物质输运
-- 液体流动
-- 元素置换与相变
-- 病菌增长与扩散
-- 辐射传播
-- 离散系统数值稳定性
-
-### GPU Computing
-
-- Structure of Arrays
-- Stencil Computing
-- Gather / Scatter
-- Parallel Scan
-- Wavefront Scheduling
-- Memory Coalescing
-- CPU/GPU Heterogeneous Computing
-- Floating-point Reproducibility
-
-### Verification
-
-- CPU/GPU Differential Testing
-- Bitwise Comparison
-- Floating-point Error Analysis
-- Conservation Laws
-- Property-based Testing
-- Long-term Error Propagation
-- Performance Benchmarking
-
-## Project Structure | 目录结构
-
-```text
-oni-flux/
-├── flake.nix
-├── CMakeLists.txt
-├── Shakefile.hs
-├── include/
-├── src/
-│   ├── core/
-│   ├── cpu/
-│   └── cuda/
-├── research/
-├── tests/
-├── benchmarks/
-├── fixtures/
-└── docs/
+```sh
+nix develop path:.                     # CPU；path: 也包含尚未 git add 的 Flake
+nix develop path:. --command c++ --version
+nix develop path:. --command ghc-pkg latest shake
+nix develop path:. --command ghc-pkg latest QuickCheck
+nix develop path:.#cuda --command nvcc --version
 ```
 
-目录结构为目标设计，随实际开发逐步建立，不预先创建无实际用途的模块。
+文件纳入 Git 后可使用 `nix develop` / `nix develop .#cuda`。`flake.lock` 已锁定同一公开 nixpkgs 提交及源码 narHash，应与 `flake.nix` 一起提交。日常验证可加 `--no-update-lock-file`，防止意外更新依赖；升级时显式检查锁文件 diff。已验证本机使用锁文件进入两个 shell，尚未进行第二台机器的复现验收。
 
-## Roadmap | 开发路线
+若沙箱不允许写默认 Nix cache，可给命令加 `XDG_CACHE_HOME=/tmp/oni-flux-cache`。初始化另使用 `--override-input nixpkgs path:<系统 registry 对应的 store 源码路径> --no-write-lock-file`，复用本机**相同提交**，不把该路径写入项目配置。
 
-### Phase 0 — Research & Foundation
+环境冒烟示例（临时目录自行选择，不是物理正确性测试）：
 
-- [ ] 研究原版 SimDLL 的计算行为及接口。
-- [ ] 审计现有开源模拟实现。
-- [ ] 复用 oni-lab 中必要的存档与离线验证工具。
-- [ ] 建立 C++、CUDA、Haskell 开发环境。
+```sh
+nix develop path:. --command bash -c \
+  'printf "#include <expected>\nint main(){return std::expected<int,int>{0}.value();}\n" | c++ -std=c++23 -x c++ - -o /tmp/oni-flux-smoke-cpp && /tmp/oni-flux-smoke-cpp'
+nix develop path:. --command ghc -e \
+  'Test.QuickCheck.quickCheck (\(x :: Integer) -> x + 0 == x)' -XScopedTypeVariables -package QuickCheck
+```
 
-### Phase 1 — Headless Simulation
+尚无项目构建目标，因此当前不提供虚假的 `cmake --build`、`ctest` 或 Shake 目标。后续加入真实离线加载器时补齐构建及回归命令。
 
-- [ ] 建立独立的模拟数据模型。
-- [ ] 实现可复现的模拟输入。
-- [ ] 建立原版模拟库离线测试基线。
-- [ ] 建立正确性及性能测试接口。
+### CUDA 环境冒烟
 
-### Phase 2 — CPU Reference Engine
+```sh
+mkdir -p build
+nix develop path:.#cuda --no-update-lock-file --command bash -c \
+  'nvcc -std=c++20 -arch=sm_89 -ccbin "$CUDAHOSTCXX" tests/cuda_smoke.cu -o build/cuda-smoke && ./build/cuda-smoke'
+```
 
-- [ ] 实现必要的 CPU 参考计算模块。
-- [ ] 验证热传导及物质输运行为。
-- [ ] 建立数学性质测试。
-- [ ] 分析实际计算瓶颈和数据依赖。
+`sm_89` 对应本机 GPU，其他设备需选择其支持的架构。测试上传 1,003 个整数，执行带边界检查的 Kernel，同步、回传并逐项核对 CPU 预期；检查 CUDA 调用错误。退出码 0 表示通过，77 表示没有可访问设备，1 表示错误或结果不符。沙箱隔离 GPU 时须获准在宿主机执行，不能把跳过当作通过；无须修改系统配置。这是环境测试，不验证物理行为或性能。
 
-### Phase 3 — CUDA Engine
+## 初始化检查与限制（2026-12-21）
 
-- [ ] 实现首个 CUDA 热传导模块。
-- [ ] 实现 GPU 病菌及辐射计算。
-- [ ] 研究气液模拟的并行算法。
-- [ ] 建立 CPU/GPU 混合计算机制。
-- [ ] 实现网格数据显存常驻。
+- 本机：Nix 2.36.0、Codex CLI 0.171.0；CPU shell 提供 GCC 16.2.0、GHC 9.12.4.20261102、CMake 4.5.0、Ninja 1.13.2、Shake 0.19.9、QuickCheck 2.16.0.0。
+- 驱动模块及用户态库标识 620.85.02，PCI 可见 NVIDIA `10de:28e0`；当前会话没有 `/dev/nvidia*`，`nvidia-smi` 无法连接驱动。不能据此确定可用显存、计算能力或运行兼容性。
+- 本机 nixpkgs 选择 CUDA nvcc 13.5.37，host compiler 由 `cudaPackages.backendStdenv` 选择（本次评估为 GCC 16.2.0），不使用绕过编译器版本检查的参数。CUDA shell 加入 NixOS 驱动库搜索路径，不能替代设备访问与兼容性实测。
+- 默认 CPU shell 已通过临时 CMake/Ninja C++23 构建、CTest 1/1、Shake 加载及 QuickCheck 1,000 例。CUDA shell 内 nvcc C++20 编译链接通过，运行返回 `no CUDA-capable device is detected`（冒烟退出码 77）；尚未执行 Kernel。
+- `nix flake check path:. --no-write-lock-file --no-build` 两个 shell 评估通过；公开固定提交的 Flake 解析通过，得到与本机 registry 相同的源码 narHash。Codex 配置在隔离的临时 CODEX_HOME 下经 `codex app-server --strict-config --print-startup-config` 校验通过。这些检查不证明真实物理正确性或 GPU 性能。
+- 锁文件补齐后，使用 `--no-update-lock-file` 重新验证两个 shell 评估、CPU C++23 编译运行、Shake 加载、固定种子 `20261221` 的 QuickCheck 1,000 例及 nvcc 版本。冒烟文件仅保存在忽略的 `.cache/lock-smoke/`，不构成项目物理测试套件。
+- 后续 GPU 运行验收：经授权在沙箱外执行，宿主机 RTX 4060 Laptop GPU、计算能力 8.9、显存 8,229,093,376 字节、驱动 620.85.02；CUDA driver/runtime API 均为 13050。nvcc 13.5.37、GCC 16.2.0、设备 C++20、`-arch=sm_89` 编译的 `tests/cuda_smoke.cu` 连续三次通过，每次 1,003 个回传值全匹配。上面的“无设备”记录描述沙箱可见性，不代表宿主机驱动故障；GPU 环境验收现已完成。
 
-### Phase 4 — Optimization
+Codex 配置使用 `high` 推理、`workspace-write` 和 `on-request`，不固定账户模型，不保存凭据或私人路径；禁用默认沙箱网络和额外临时目录写入。字段依据[官方配置参考](https://developers.openai.com/codex/config-reference/)，项目配置需先信任仓库才加载，并受上级受管策略约束。工作区内的破坏性操作仍需按 `AGENTS.md` 获得明确授权，sandbox 本身不能替代这项约束。
 
-- [ ] 优化 GPU 访存与计算调度。
-- [ ] 减少 CPU/GPU 数据传输。
-- [ ] 验证长期数值稳定性。
-- [ ] 测量真实模拟性能。
+## 验证与性能规范
 
-### Phase 5 — Game Integration
+相同输入、初态、种子和事件顺序下比较 CPU/GPU，定位首次不同的模拟步、网格、字段及事件；浮点保存位型，单独处理 NaN、无穷与正负零。容差、覆盖字段及长期步数预先声明。合成例只验证工具，真实物理必须使用原版离线基线。
 
-- [ ] 实现 SimDLL 兼容接口。
-- [ ] 接入原版游戏。
-- [ ] 验证真实游戏场景。
-- [ ] 发布可用的 GPU 模拟后端。
+性能另行采样：真实步耗时、P50/P95/P99、步/秒、网格/秒、Kernel、传输与同步开销；保留硬件、编译参数、线程数、输入哈希、游戏 build 和后端版本。无实测不宣称加速。阶段门槛见 [ROADMAP.md](ROADMAP.md)。
 
-## Design Principles | 设计原则
+## 参考项目审计
 
-1. Correctness before performance.
-2. Measure before optimizing.
-3. Prefer reproducible experiments.
-4. Keep the architecture minimal.
-5. Separate simulation from the game engine.
+以下五仓库在本轮均通过 GitHub 连接可访问；提交号固定检查时版本。尚未在本机编译这些项目，兼容性仅为上游声明与静态检查。
 
-不为使用某种语言而引入额外复杂性，不重复实现已经成熟的工具，不在缺乏测试证据时宣称兼容性或性能提升。
+| 项目与检查提交 | 许可、能力及复用边界 |
+|---|---|
+| [RanEigen/oni-lab](https://github.com/RanEigen/oni-lab/tree/51515e9bfc9b11b2b316e8fa46083add39312369) | 根目录未见 LICENSE，复用前确认授权。已有 C++23/zlib 存档解析、v14/v15 部分字段查询及 oni-grid-v1 首差异比较；STATUS 仍把真实单房间原版回放标为待验证。优先复用格式和工具，经审计后选取最小代码；不迁移自动队列与服务。 |
+| [KeringFa/ONI-SimDLL_Rust](https://github.com/KeringFa/ONI-SimDLL_Rust/tree/1f222992bde3f85dc6980d55c0a0acfd67909b83) | 递归文件树未见许可证文件，授权待确认。README 目标 U60/build 764025，最新提交又提高 minimumSupportedBuild 至 764961，须核实；当前 Windows 构建，Linux 未维护。按星球并行，不能直接解决单星球 GPU 目标；逐位一致为上游声明。 |
+| [Salacious-Oni-Dev/oni-sim-vanilla](https://github.com/Salacious-Oni-Dev/oni-sim-vanilla/tree/70db4091616cc013360c5450a77c42cb711246d7) | MPL-2.0。接口、物理文档、消息录制及 diff 驱动可参考；README 基线 build 744825，Windows DLL/MinGW，且记录零热容量 NaN 的主动行为差异，不等同于原版真值。 |
+| [Salacious-Oni-Dev/oni-sim-replacement](https://github.com/Salacious-Oni-Dev/oni-sim-replacement/tree/5af0dea9b35121051a8abeb87c9029b5d6d57818) | MPL-2.0；Beta 1 目标 U60/build 764025、Spaced Out，含额外化学及框架行为；适合接口参考，不直接作为原版数值基线。 |
+| [tigin-backwards/oni-moono](https://github.com/tigin-backwards/oni-moono/tree/30e64a0d41d2ca07cb86fc7a8581308b41a3b95f) | README 为 All rights reserved，依赖及部分文件另有许可。替代 Unity/托管运行层，仍使用游戏 DLL，当前目标 U60；不作为 SimDLL/GPU 实现迁入。 |
 
-## References | 参考项目
+上述审计不构成代码复用授权或跨版本兼容证明。第三方代码引入前逐文件审查 LICENSE/NOTICE；本项目自身发布许可证尚未选定。原版库须由使用者合法安装提供。游戏 build、ABI、库及输入哈希必须匹配。
 
-- [ONI-SimDLL_Rust](https://github.com/KeringFa/ONI-SimDLL_Rust)
-- [ONI-Moono](https://github.com/tigin-backwards/oni-moono)
-- [oni-sim-vanilla](https://github.com/Salacious-Oni-Dev/oni-sim-vanilla)
-- [oni-sim-replacement](https://github.com/Salacious-Oni-Dev/oni-sim-replacement)
-- [oni-lab](https://github.com/RanEigen/oni-lab)
+## 开发边界
 
-第三方项目作为研究和兼容性参考，代码复用须遵守各自许可证。
-
-## Disclaimer
-
-ONI-Flux is an independent research project and is not affiliated with Klei Entertainment.
-
-本项目不分发游戏本体、原版游戏二进制文件或受版权保护的游戏资源。
+保持最小化，保留已有修改；不修改系统配置，不强推远程分支。不分发游戏二进制、私人存档、实验数据或个人凭据。私有输入放在 `local/` 或 `private/`；忽略规则只是辅助，提交前仍检查 diff。本项目独立于 Klei Entertainment。

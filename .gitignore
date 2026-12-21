@@ -1,0 +1,25 @@
+/build/
+/build-*/
+/result
+/result-*
+/.direnv/
+/.cache/
+/.shake/
+/dist-newstyle/
+*.o
+*.hi
+*.dyn_o
+*.dyn_hi
+# Local game material and experiment outputs must remain private.
+/local/
+/private/
+/fixtures/private/
+/experiments/results/
+*.sav
+*.dll
+*.pdb
+*.so
+*.so.*
+.env
+.env.*
+!.env.example
