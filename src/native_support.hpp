@@ -66,8 +66,10 @@ inline std::vector<unsigned char> read_blob(const std::filesystem::path& path,
     require(size >= minimum && size <= maximum, "invalid input size");
     std::vector<unsigned char> data(static_cast<std::size_t>(size));
     std::ifstream input(path, std::ios::binary);
-    require(static_cast<bool>(input.read(reinterpret_cast<char*>(data.data()), data.size())),
-            "cannot read library");
+    if (!data.empty()) {
+        require(static_cast<bool>(input.read(reinterpret_cast<char*>(data.data()), data.size())),
+                "cannot read input");
+    }
     require(input.peek() == std::char_traits<char>::eof(), "library changed while reading");
     return data;
 }

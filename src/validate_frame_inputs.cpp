@@ -34,8 +34,9 @@ int main(int argc, char** argv) try {
     const std::filesystem::path directory = argv[1], output = argv[2];
     require(!std::filesystem::exists(output), "report already exists");
     std::map<std::string, Bytes> files;
-    for (auto name : {"elements", "diseases", "cells", "start", "frame", "visibility"})
+    for (auto name : {"elements", "diseases", "cells", "frame", "visibility"})
         files[name] = read_blob(directory / (std::string(name) + ".bin"), 1, limit);
+    files["start"] = read_blob(directory / "start.bin", 0, 0);
     const auto& elements = files.at("elements");
     const auto& diseases = files.at("diseases");
     const auto& cells = files.at("cells");
@@ -53,7 +54,7 @@ int main(int argc, char** argv) try {
     const auto required = 14 + count * 40;
     require(cells.size() >= required && cells.size() - required <= 64, "initial grid payload length mismatch");
     require(cells[12] <= 1 && cells[13] <= 1, "invalid initialization flags");
-    require(files.at("start").size() == 4, "invalid Start payload length");
+    require(files.at("start").empty(), "invalid Start payload length");
     require(!frame.empty() && frame.size() % 28 == 0, "invalid NewGameFrame payload length");
     require(files.at("visibility").size() == count, "visibility length disagrees with grid");
     std::size_t invalid_indices = 0, nonfinite = 0;

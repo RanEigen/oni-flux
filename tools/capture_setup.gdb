@@ -75,7 +75,7 @@ end
 define oni_capture_frame_input
   if $oni_capture_first_frame && !$oni_complete && !$oni_failed
     if $oni_id == 2062421945 || $oni_id == 3363520610 || $oni_id == 3519640899 || $oni_id == 1078620451
-      if $oni_session != 1 || !$oni_tables_complete || $oni_count != 1 || $oni_length <= 0 || $oni_length > 67108864 || $oni_payload == 0
+      if $oni_session != 1 || !$oni_tables_complete || $oni_count != 1 || $oni_length < 0 || $oni_length > 67108864 || ($oni_id != 3363520610 && ($oni_length == 0 || $oni_payload == 0))
         set $oni_failed = 1
       else
         if $oni_id == 2062421945
@@ -89,10 +89,10 @@ define oni_capture_frame_input
           end
         end
         if $oni_id == 3363520610
-          if !$oni_cells || $oni_start || $oni_length != 4
+          if !$oni_cells || $oni_start || $oni_length != 0
             set $oni_failed = 1
           else
-            dump binary memory start.bin $oni_payload ($oni_payload + $oni_length)
+            shell touch start.bin
             set $oni_start = 1
             printf "ONI_START bytes=%d sequence=%d\n", $oni_length, $oni_sequence
           end

@@ -40,9 +40,9 @@ int main(int argc, char** argv) {
         single(825301935, diseases.size(), diseases.data());
         if (mode == "frame_unknown") single(123, 4, start.data());
         if (mode == "frame_reinitialize") initialize(nullptr);
-        if (mode.starts_with("frame_order")) single(-931446686, 4, start.data());
+        if (mode.starts_with("frame_order")) single(-931446686, 0, nullptr);
         single(2062421945, cells.size(), cells.data());
-        single(-931446686, 4, start.data());
+        single(-931446686, 0, nullptr);
         single(-775326397, frame.size(), frame.data());
         if (mode != "frame_missing") single(1078620451, visibility.size(), visibility.data());
         dlclose(library);
