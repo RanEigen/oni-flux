@@ -39,6 +39,37 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(heat-step-test src/heat_step.cpp tests/heat_step.cpp)
+    target_include_directories(heat-step-test PRIVATE src)
+    target_compile_features(heat-step-test PRIVATE cxx_std_23)
+    set_target_properties(heat-step-test PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_options(heat-step-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME heat-step COMMAND heat-step-test)
+
+    add_executable(heat-cell-test src/heat_step.cpp tests/heat_compare.cpp)
+    target_include_directories(heat-cell-test PRIVATE src)
+    target_compile_features(heat-cell-test PRIVATE cxx_std_23)
+    set_target_properties(heat-cell-test PROPERTIES CXX_EXTENSIONS OFF)
+    target_compile_options(heat-cell-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME heat-cell-host COMMAND heat-cell-test)
+
+    option(ONI_CUDA_HEAT "Build CUDA heat correctness tests" OFF)
+    if(ONI_CUDA_HEAT)
+        enable_language(CUDA)
+        add_executable(heat-cuda-test src/heat_step.cpp src/cuda_heat.cu tests/heat_compare.cpp)
+        target_include_directories(heat-cuda-test PRIVATE src)
+        target_compile_definitions(heat-cuda-test PRIVATE ONI_TEST_CUDA)
+        target_compile_options(heat-cuda-test PRIVATE
+            $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+        set_target_properties(heat-cuda-test PROPERTIES
+            CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+            CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF)
+        add_test(NAME heat-cuda-bits COMMAND heat-cuda-test)
+        add_test(NAME heat-cuda-absolute COMMAND heat-cuda-test 1e-9)
+        set_tests_properties(heat-cuda-bits heat-cuda-absolute PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 180 RUN_SERIAL TRUE)
+    endif()
+
     add_test(NAME sim-replay-reject-abi-layout
         COMMAND ${CMAKE_COMMAND} -DCOMPILER=${CMAKE_CXX_COMPILER}
             -DHEADER=${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp

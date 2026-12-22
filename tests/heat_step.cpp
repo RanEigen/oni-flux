@@ -1,0 +1,117 @@
+#include "heat_step.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+using Grid = std::vector<double>;
+using oni_flux::heat_step;
+
+void check(bool ok, const std::string& message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+void exact(const Grid& actual, const Grid& expected) {
+    check(actual.size() == expected.size(), "size mismatch");
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        check(std::bit_cast<std::uint64_t>(actual[i]) == std::bit_cast<std::uint64_t>(expected[i]),
+              "temperature bit mismatch at cell " + std::to_string(i));
+    }
+}
+
+void reject(std::size_t width, Grid t, Grid c, double g, double dt) {
+    try {
+        (void)heat_step(width, t, c, g, dt);
+    } catch (const std::invalid_argument&) {
+        return;
+    }
+    throw std::runtime_error("invalid heat input accepted");
+}
+
+long double energy(const Grid& t, const Grid& c) {
+    long double sum = 0;
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        sum += static_cast<long double>(c[i]) * t[i];
+    }
+    return sum;
+}
+
+void run() {
+    // A 20 J transfer cools the first cell by 10 K and warms the second by 5 K.
+    const Grid pair{340, 300};
+    exact(heat_step(2, pair, Grid{2, 4}, 2, 0.25), {330, 305});
+    exact(pair, {340, 300});
+    // The two-cell discrete temperature difference decays by 5/8 per step.
+    Grid transient = pair;
+    long double difference = 40;
+    for (int step = 1; step <= 1000; ++step) {
+        transient = heat_step(2, transient, Grid{2, 4}, 2, 0.25);
+        difference *= 0.625L;
+        const long double expected[] = {(940 + 2 * difference) / 3, (940 - difference) / 3};
+        for (std::size_t i = 0; i < transient.size(); ++i) {
+            if (!(std::abs(transient[i] - expected[i]) <= 1e-10L)) {
+                throw std::runtime_error("temperature discrepancy at step " + std::to_string(step)
+                                         + " cell " + std::to_string(i));
+            }
+        }
+    }
+    exact(heat_step(1, pair, Grid{2, 4}, 2, 0.25), {330, 305});
+    exact(heat_step(2, pair, Grid{2, 4}, 0, 1), pair);
+    exact(heat_step(2, pair, Grid{2, 4}, 1, 0), pair);
+    exact(heat_step(3, Grid{400, 0, 200}, Grid{1, 0, 1}, 2, 1), {400, 0, 200});
+    exact(heat_step(3, Grid{300, 300, 380, 300, 300, 300}, Grid(6, 1), 1, 0.25),
+          {300, 320, 340, 300, 300, 320});
+    exact(heat_step(3, Grid(9, 300), Grid(9, 1), 1, 0.25), Grid(9, 300));
+    reject(3, Grid(9, 300), Grid(9, 1), 1, std::nextafter(0.25, 1.0));
+    reject(0, pair, {1, 1}, 1, 1);
+    reject(3, pair, {1, 1}, 1, 1);
+    reject(2, pair, {1}, 1, 1);
+    reject(1, {}, {}, 1, 1);
+    for (double bad : {-1.0, std::numeric_limits<double>::infinity(),
+                       std::numeric_limits<double>::quiet_NaN()}) {
+        reject(1, {bad}, {1}, 1, 0);
+        reject(1, {300}, {bad}, 1, 0);
+        reject(1, {300}, {1}, bad, 1);
+        reject(1, {300}, {1}, 1, bad);
+    }
+
+    Grid t{400, 300, 280, 310, 250, 305, 275, 290, 350, 280, 300, 330};
+    const Grid c{1, 2, 4, 3, 2, 1, 3, 1, 4, 1, 2, 1};
+    const auto initial = energy(t, c);
+    const auto equilibrium = initial / energy(Grid(t.size(), 1), c);
+    long double peak = 0;
+    for (int step = 1; step <= 10000; ++step) {
+        t = heat_step(4, t, c, 1, 0.125);
+        for (std::size_t i = 0; i < t.size(); ++i) {
+            if (!(t[i] >= 250 && t[i] <= 400)) {
+                throw std::runtime_error("temperature bound at step " + std::to_string(step)
+                                         + " cell " + std::to_string(i));
+            }
+        }
+        peak = std::max(peak, std::abs(energy(t, c) - initial));
+        check(peak <= 1e-12L * initial, "energy drift at step " + std::to_string(step));
+    }
+    long double error = 0;
+    for (double value : t) error = std::max(error, std::abs(value - equilibrium));
+    check(error <= 1e-9L, "equilibrium temperature error");
+    std::cout << "steps=10000 peak_energy_error_J=" << peak
+              << " final_max_error_K=" << error << '\n';
+}
+
+} // namespace
+
+int main() {
+    try {
+        run();
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

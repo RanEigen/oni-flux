@@ -49,7 +49,7 @@ nix develop path:. --no-update-lock-file --command cmake --build build
 nix develop path:. --no-update-lock-file --command ctest --test-dir build --output-on-failure
 ```
 
-默认 CMake 工程仅启用 C++23，不依赖 CUDA 或游戏。OpenSSL libcrypto 用于成熟 SHA-256 实现。41 项合成测试验证加载器、失败路径、GDB 采集和受限回放，不验证原版物理；Nix shell 提供 GDB。真实库通过命令行显式提供路径、预期哈希、build 标签及新报告文件名；见 [离线初始化说明](docs/simdll-init.md)。
+默认 CMake 工程仅启用 C++23，不依赖 CUDA 或游戏。OpenSSL libcrypto 用于成熟 SHA-256 实现。原有 41 项合成测试验证加载器、失败路径、GDB 采集和受限回放，另有独立的热交换数学测试，均不验证原版物理；Nix shell 提供 GDB。真实库通过命令行显式提供路径、预期哈希、build 标签及新报告文件名；见 [离线初始化说明](docs/simdll-init.md)。
 
 本机原版库已在三个独立进程中完成初始化/分配/关闭。缺少真实初始化表时，PrepareGameData 与快照探测会在原库内崩溃，默认程序因此不调用它们，报告物理验证步数为 0。该离线检查不启动游戏；详细报告留在忽略的 `local/`，不提交实验数据。
 
@@ -58,6 +58,31 @@ nix develop path:. --no-update-lock-file --command ctest --test-dir build --outp
 另有[首帧输入采集模式](docs/first-frame-inputs.md)，保存完整初始网格、Start、帧和可见性输入；`oni-validate-frame-inputs` 只读文件并核对尺寸、顺序、指纹和未支持调用。合成测试已通过；2026-12-21 一次获准的真实启动尝试在 SimDLL 初始化前因 X11 `BadValue` 退出，未生成首帧输入。需先恢复图形/Steam 启动会话；没有采集发布输出或执行真实物理验证。
 
 该流程现已接入正式 [oni-sim-replay](docs/simdll-replay.md)：显式配置私有 ABI 头后才构建真实目标，编译校验布局并固定 ABI 指纹。真实库三个独立进程的完整报告一致，每个进程两份静态快照逐字节一致；两次 PrepareGameData 只验证发布计数。这是零时间、空区域的合成真空网格，物理验证步数仍为 0；`oni-sim-init` 保持仅初始化。
+
+### CPU 热交换数学对照
+
+`src/heat_step.cpp` 提供封闭二维网格的双精度显式热传导子步。它独立于原版回放，未校准原版公式、材料、相变或更新顺序。输入按行排列，容量 C = 质量 × 比热容，零容量格绝热。每条有效邻边共用热导 G，四周无通量，无源汇；每格按左、右、上、下顺序从旧温度读取，写入新缓冲：
+
+`T'_i = T_i + Σ_j (G Δt / C_i) (T_j - T_i)`
+
+只对正容量邻格求和。要求非负有限输入，每格有效邻居数乘 G Δt 不超过该格容量，保证精确算术下新温度为凸组合。此限制允许等号，不保证所有临界步长都会收敛。
+
+按上方命令构建后运行 `ctest --test-dir build -R '^heat-step$' -V`。固定合成输入直接写在 tests/heat_step.cpp 中，不使用随机数。可精确表示的单步案例逐位比较；双格温差按 5/8 逐步衰减，连续 1,000 步逐格绝对误差上限 1e-10 K。4×3 非均匀容量案例逐步核对初始温度范围及封闭能量 Σ C_i T_i，10,000 步内相对漂移上限 1e-12，末步相对理论平衡温度的绝对误差上限 1e-9 K。此测试不测性能，不含事件，不能替代真实输入或 CPU/GPU 对照。
+
+### CUDA 热交换对照（可选）
+
+在同一封闭网格模型上，CUDA C++20 每线程写一格，旧温度和容量只读，两个温度缓冲在显存中轮换。初始化时调用一次 CPU 子步检查输入，结果丢弃。advance 只在默认流发射 Kernel，download 回传并同步。对照程序每步下载检查，不计时。未启用 fast-math；CUDA 测试目标用 `--fmad=false` 禁止融合乘加，使运算舍入顺序与 CPU 参考相同。逐位结果仍以设备实测为准。
+
+默认 CTest 的 heat-cell-host 只用 C++23 执行单格公式，与独立 CPU 子步对照，不能覆盖 GPU 发射、越界或同步。以下命令用于仓库已记录的 sm_89 设备：
+
+```sh
+nix develop .#cuda --no-update-lock-file --command bash -c '
+  cmake -S . -B build-heat -G Ninja -DONI_CUDA_HEAT=ON -DCMAKE_CUDA_ARCHITECTURES=89 &&
+  cmake --build build-heat --target heat-cuda-test &&
+  ctest --test-dir build-heat -R "^heat-cuda-" -V'
+```
+
+两项设备测试分别运行同一固定输入。heat-cuda-bits 按 double 位型比较，区分正负零。heat-cuda-absolute 使用绝对误差 ≤ 1e-9 K，可用 `build-heat/heat-cuda-test 1e-10` 单独配置。容差模式也报告首次位差，正负零数值相等。不使用相对温差或 ULP 放宽判定，非有限值和负温度直接失败。两项均检查封闭能量相对漂移 ≤ 1e-12。零能量单格检查负零位型（能量残差按绝对值），单列、单行各 32 步，31×17 含真空格的非整块网格 10,000 步。必须有 backend=cuda 且两项实际 Passed 才表示两种检查均通过；无设备返回 77，跳过不计通过。此处没有模拟事件、原版输入或 GPU 性能结论。
 
 ### CUDA 环境冒烟
 
