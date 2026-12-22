@@ -71,7 +71,7 @@ nix develop path:. --no-update-lock-file --command ctest --test-dir build --outp
 
 ### CUDA 热交换对照（可选）
 
-在同一封闭网格模型上，CUDA C++20 每线程写一格，旧温度和容量只读，两个温度缓冲在显存中轮换。初始化时调用一次 CPU 子步检查输入，结果丢弃。advance 只在默认流发射 Kernel，download 回传并同步。对照程序每步下载检查，不计时。未启用 fast-math，保留各编译器默认的 FMA 行为，逐位结果需实测。
+在同一封闭网格模型上，CUDA C++20 每线程写一格，旧温度和容量只读，两个温度缓冲在显存中轮换。初始化时调用一次 CPU 子步检查输入，结果丢弃。advance 只在默认流发射 Kernel，download 回传并同步。对照程序每步下载检查，不计时。未启用 fast-math；CUDA 测试目标用 `--fmad=false` 禁止融合乘加，使运算舍入顺序与 CPU 参考相同。逐位结果仍以设备实测为准。
 
 默认 CTest 的 heat-cell-host 只用 C++23 执行单格公式，与独立 CPU 子步对照，不能覆盖 GPU 发射、越界或同步。以下命令用于仓库已记录的 sm_89 设备：
 

@@ -59,6 +59,8 @@ if(BUILD_TESTING)
         add_executable(heat-cuda-test src/heat_step.cpp src/cuda_heat.cu tests/heat_compare.cpp)
         target_include_directories(heat-cuda-test PRIVATE src)
         target_compile_definitions(heat-cuda-test PRIVATE ONI_TEST_CUDA)
+        target_compile_options(heat-cuda-test PRIVATE
+            $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
         set_target_properties(heat-cuda-test PROPERTIES
             CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
             CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF)
