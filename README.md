@@ -69,6 +69,21 @@ nix develop path:. --no-update-lock-file --command ctest --test-dir build --outp
 
 按上方命令构建后运行 `ctest --test-dir build -R '^heat-step$' -V`。固定合成输入直接写在 tests/heat_step.cpp 中，不使用随机数。可精确表示的单步案例逐位比较；双格温差按 5/8 逐步衰减，连续 1,000 步逐格绝对误差上限 1e-10 K。4×3 非均匀容量案例逐步核对初始温度范围及封闭能量 Σ C_i T_i，10,000 步内相对漂移上限 1e-12，末步相对理论平衡温度的绝对误差上限 1e-9 K。此测试不测性能，不含事件，不能替代真实输入或 CPU/GPU 对照。
 
+### CUDA 热交换对照（可选）
+
+在同一封闭网格模型上，CUDA C++20 每线程写一格，旧温度和容量只读，两个温度缓冲在显存中轮换。初始化时调用一次 CPU 子步检查输入，结果丢弃。advance 只在默认流发射 Kernel，download 回传并同步。对照程序每步下载检查，不计时。未启用 fast-math，保留各编译器默认的 FMA 行为，逐位结果需实测。
+
+默认 CTest 的 heat-cell-host 只用 C++23 执行单格公式，与独立 CPU 子步对照，不能覆盖 GPU 发射、越界或同步。以下命令用于仓库已记录的 sm_89 设备：
+
+```sh
+nix develop .#cuda --no-update-lock-file --command bash -c '
+  cmake -S . -B build-heat -G Ninja -DONI_CUDA_HEAT=ON -DCMAKE_CUDA_ARCHITECTURES=89 &&
+  cmake --build build-heat --target heat-cuda-test &&
+  ctest --test-dir build-heat -R "^heat-cuda-" -V'
+```
+
+两项设备测试分别运行同一固定输入。heat-cuda-bits 按 double 位型比较，区分正负零。heat-cuda-absolute 使用绝对误差 ≤ 1e-9 K，可用 `build-heat/heat-cuda-test 1e-10` 单独配置。容差模式也报告首次位差，正负零数值相等。不使用相对温差或 ULP 放宽判定，非有限值和负温度直接失败。两项均检查封闭能量相对漂移 ≤ 1e-12。零能量单格检查负零位型（能量残差按绝对值），单列、单行各 32 步，31×17 含真空格的非整块网格 10,000 步。必须有 backend=cuda 且两项实际 Passed 才表示两种检查均通过；无设备返回 77，跳过不计通过。此处没有模拟事件、原版输入或 GPU 性能结论。
+
 ### CUDA 环境冒烟
 
 ```sh

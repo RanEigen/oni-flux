@@ -1,0 +1,79 @@
+#include <cuda_runtime.h>
+
+#include "cuda_heat.hpp"
+#include "heat_cell.hpp"
+#include "heat_step.hpp"
+
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace oni_flux {
+namespace {
+
+void check(cudaError_t status, const char* operation) {
+    if (status != cudaSuccess) {
+        throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(status));
+    }
+}
+
+__global__ void exchange_heat(std::size_t width, std::size_t size, const double* current,
+                              const double* capacity, double coupling, double* next) {
+    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < size) {
+        next[i] = detail::heat_cell(i, width, size, current, capacity, coupling);
+    }
+}
+
+} // namespace
+
+bool CudaHeat::available() {
+    int count = 0;
+    const auto status = cudaGetDeviceCount(&count);
+    if (status == cudaErrorNoDevice) return false;
+    check(status, "cudaGetDeviceCount");
+    return count > 0;
+}
+
+CudaHeat::CudaHeat(std::size_t width, std::span<const double> initial,
+                   std::span<const double> capacity, double conductance, double seconds)
+    : width_(width), size_(initial.size()), coupling_(conductance * seconds) {
+    // Reuse the checked CPU step once at setup, outside the device loop.
+    (void)heat_step(width, initial, capacity, conductance, seconds);
+    if (size_ > 256ULL * 2147483647ULL) throw std::length_error("heat grid too large");
+    const auto bytes = initial.size_bytes();
+    try {
+        check(cudaMalloc(&current_, bytes), "allocate current");
+        check(cudaMalloc(&next_, bytes), "allocate next");
+        check(cudaMalloc(&capacity_, bytes), "allocate capacity");
+        check(cudaMemcpy(current_, initial.data(), bytes, cudaMemcpyHostToDevice), "upload temperature");
+        check(cudaMemcpy(capacity_, capacity.data(), bytes, cudaMemcpyHostToDevice), "upload capacity");
+    } catch (...) {
+        cudaFree(capacity_);
+        cudaFree(next_);
+        cudaFree(current_);
+        throw;
+    }
+}
+
+CudaHeat::~CudaHeat() {
+    cudaFree(capacity_);
+    cudaFree(next_);
+    cudaFree(current_);
+}
+
+void CudaHeat::advance() {
+    constexpr unsigned threads = 256;
+    const auto blocks = static_cast<unsigned>((size_ + threads - 1) / threads);
+    exchange_heat<<<blocks, threads>>>(width_, size_, current_, capacity_, coupling_, next_);
+    check(cudaGetLastError(), "launch exchange_heat");
+    std::swap(current_, next_);
+}
+
+void CudaHeat::download(std::span<double> output) const {
+    if (output.size() != size_) throw std::invalid_argument("heat download size mismatch");
+    check(cudaMemcpy(output.data(), current_, output.size_bytes(), cudaMemcpyDeviceToHost),
+          "download temperature");
+}
+
+} // namespace oni_flux
