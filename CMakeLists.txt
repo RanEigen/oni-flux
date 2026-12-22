@@ -46,7 +46,8 @@ if(BUILD_TESTING)
     target_compile_options(heat-step-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     add_test(NAME heat-step COMMAND heat-step-test)
 
-    add_executable(heat-cell-test src/heat_step.cpp tests/heat_compare.cpp)
+    add_executable(heat-cell-test src/heat_step.cpp src/frame_inputs.cpp tests/heat_compare.cpp)
+    target_link_libraries(heat-cell-test PRIVATE OpenSSL::Crypto)
     target_include_directories(heat-cell-test PRIVATE src)
     target_compile_features(heat-cell-test PRIVATE cxx_std_23)
     set_target_properties(heat-cell-test PROPERTIES CXX_EXTENSIONS OFF)
@@ -56,7 +57,8 @@ if(BUILD_TESTING)
     option(ONI_CUDA_HEAT "Build CUDA heat correctness tests" OFF)
     if(ONI_CUDA_HEAT)
         enable_language(CUDA)
-        add_executable(heat-cuda-test src/heat_step.cpp src/cuda_heat.cu tests/heat_compare.cpp)
+        add_executable(heat-cuda-test src/heat_step.cpp src/cuda_heat.cu src/frame_inputs.cpp tests/heat_compare.cpp)
+        target_link_libraries(heat-cuda-test PRIVATE OpenSSL::Crypto)
         target_include_directories(heat-cuda-test PRIVATE src)
         target_compile_definitions(heat-cuda-test PRIVATE ONI_TEST_CUDA)
         target_compile_options(heat-cuda-test PRIVATE
@@ -80,6 +82,12 @@ if(BUILD_TESTING)
     add_replay_tool(sim-replay-test "${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp" synthetic-fixture)
     add_executable(sim-replay-inputs tests/replay_inputs.cpp)
     target_compile_features(sim-replay-inputs PRIVATE cxx_std_23)
+    add_test(NAME heat-first-frame
+        COMMAND ${CMAKE_COMMAND} -DHEAT=$<TARGET_FILE:heat-cell-test>
+            -DVALIDATOR=$<TARGET_FILE:oni-validate-frame-inputs>
+            -DWRITER=$<TARGET_FILE:sim-replay-inputs>
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-heat-first-frame
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_heat.cmake)
     foreach(variant IN ITEMS valid snapshot_size snapshot_header snapshot_change null_update counter callback)
         add_library(replay-fixture-${variant} SHARED tests/replay_fixture.cpp)
         target_compile_features(replay-fixture-${variant} PRIVATE cxx_std_23)

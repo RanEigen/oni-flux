@@ -1,4 +1,6 @@
 #include "heat_step.hpp"
+#include "frame_inputs.hpp"
+#include "native_support.hpp"
 #ifdef ONI_TEST_CUDA
 #include "cuda_heat.hpp"
 #else
@@ -12,6 +14,9 @@
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
+#include <limits>
+#include <utility>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -35,16 +40,13 @@ long double energy(const Grid& t, const Grid& c) {
     return sum;
 }
 
-void compare(std::size_t width, std::size_t height, int steps, double limit, bool strict) {
-    const auto size = width * height;
-    Grid t(size), c(size);
-    for (std::size_t i = 0; i < size; ++i) {
-        t[i] = 250 + (37 * i + 13) % 151;
-        c[i] = i % 17 == 5 ? 0 : 1 + i % 4;
-    }
-    if (size == 1) t[0] = -0.0;
+void compare(std::size_t width, Grid t, const Grid& c, double dt, int steps, double limit, bool strict) {
+    const auto size = t.size();
+    const auto height = size / width;
+    std::size_t changed = 0;
+    double max_change = 0;
     const auto initial = energy(t, c);
-    constexpr double g = 1, dt = 0.125;
+    constexpr double g = 1;
     Grid candidate = t;
 #ifdef ONI_TEST_CUDA
     oni_flux::CudaHeat device(width, t, c, g, dt);
@@ -55,7 +57,14 @@ void compare(std::size_t width, std::size_t height, int steps, double limit, boo
     long double peak_drift = 0;
     bool identical = true;
     for (int step = 1; step <= steps; ++step) {
-        t = oni_flux::heat_step(width, t, c, g, dt);
+        auto reference = oni_flux::heat_step(width, t, c, g, dt);
+        if (step == 1) {
+            for (std::size_t i = 0; i < size; ++i) {
+                changed += reference[i] != t[i];
+                max_change = std::max(max_change, std::abs(reference[i] - t[i]));
+            }
+        }
+        t.swap(reference);
 #ifdef ONI_TEST_CUDA
         device.advance();
         device.download(candidate);
@@ -85,25 +94,74 @@ void compare(std::size_t width, std::size_t height, int steps, double limit, boo
             throw std::runtime_error("energy drift at step " + std::to_string(step));
     }
     std::cout << width << 'x' << height << " steps=" << steps << " bit_equal=" << identical
+              << " first_step_changed=" << changed << " max_change_K=" << max_change
               << " max_error_K=" << max_error << " max_relative_energy_drift=" << peak_drift << '\n';
+}
+
+void synthetic(std::size_t width, std::size_t height, int steps, double limit, bool strict) {
+    const auto size = width * height;
+    Grid t(size), c(size);
+    for (std::size_t i = 0; i < size; ++i) {
+        t[i] = 250 + (37 * i + 13) % 151;
+        c[i] = i % 17 == 5 ? 0 : 1 + i % 4;
+    }
+    if (size == 1) t[0] = -0.0;
+    compare(width, std::move(t), c, 0.125, steps, limit, strict);
+}
+
+void captured(const char* directory, std::string_view expected, double limit, bool strict) {
+    using namespace oni::native;
+    const auto input = read_frame_inputs(directory, true);
+    const auto hash = sha256({input.report.begin(), input.report.end()});
+    require(hash == expected, "input check SHA-256 mismatch");
+    const auto& cells = input.files.at("cells");
+    std::uint32_t width, height;
+    std::memcpy(&width, cells.data(), 4);
+    std::memcpy(&height, cells.data() + 4, 4);
+    const std::size_t size = static_cast<std::size_t>(width) * height;
+    Grid t(size), capacity(size);
+    double minimum = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < size; ++i) {
+        const auto* cell = cells.data() + 14 + i * 16;
+        float temperature, mass;
+        std::memcpy(&temperature, cell + 8, 4);
+        std::memcpy(&mass, cell + 12, 4);
+        require(temperature >= 0 && mass >= 0, "negative temperature or mass at cell " + std::to_string(i));
+        t[i] = temperature;
+        capacity[i] = mass; // Uniform unit specific heat, independent of element ID.
+        if (mass > 0) minimum = std::min(minimum, capacity[i]);
+    }
+    require(std::isfinite(minimum), "no positive heat capacity");
+    // Four neighbors at most, so the sum of weights is at most one half.
+    const double dt = minimum / 8;
+    std::cout << std::setprecision(17) << "model=uniform-heat input_check_sha256=" << hash
+              << " specific_heat=1 conductance=1 dt_s=" << dt << " physics_steps_verified=0\n";
+    compare(width, std::move(t), capacity, dt, 1, limit, strict);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        if (argc > 2) throw std::invalid_argument("usage: heat comparison [absolute_tolerance_K]");
-        const double limit = argc == 2 ? tolerance(argv[1]) : 0;
+        const bool frame = argc > 1 && std::string_view(argv[1]) == "--first-frame";
+        if (frame ? (argc != 4 && argc != 5) : argc > 2)
+            throw std::invalid_argument("usage: heat comparison [--first-frame DIRECTORY CHECK_SHA256] [absolute_tolerance_K]");
+        const bool strict = argc == (frame ? 4 : 1);
+        const double limit = strict ? 0 : tolerance(argv[argc - 1]);
 #ifdef ONI_TEST_CUDA
         if (!oni_flux::CudaHeat::available()) return 77;
         std::cout << "backend=cuda\n";
 #else
         std::cout << "backend=host-cell\n";
 #endif
-        compare(1, 1, 1, limit, argc == 1);
-        compare(1, 9, 32, limit, argc == 1);
-        compare(9, 1, 32, limit, argc == 1);
-        compare(31, 17, 10000, limit, argc == 1);
+        if (frame) {
+            captured(argv[2], argv[3], limit, strict);
+            return 0;
+        }
+        synthetic(1, 1, 1, limit, strict);
+        synthetic(1, 9, 32, limit, strict);
+        synthetic(9, 1, 32, limit, strict);
+        synthetic(31, 17, 10000, limit, strict);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

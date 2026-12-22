@@ -76,3 +76,17 @@ timeout 30s ./build-replay/oni-sim-replay \
 `initial_grid.mass_balance` 只统计内区主格，排除边界和背墙。按行用 long double 累加输入和快照质量（input、snapshot）。逐格以快照减输入，正差之和为 gain，负差绝对值之和为 loss，带符号差之和为 net。净值为零仍可能出现局部变化，正负零只在位型比较中有区别。
 
 negative_input 和 negative_snapshot 分别统计有限负质量格数。输入非有限值会阻止回放。若 nonfinite_snapshot 非零，snapshot、gain、loss 和 net 均为 null，避免把部分和当成总量。这是 Start 前的初始化诊断，未核算源汇，也不能证明物理子步守恒。
+
+### 同一首帧网格的离线热交换对照
+
+在 README 的默认测试构建或 CUDA 测试构建后，令 FRAME 指向私有采集目录，CHECK 为已经独立核验的输入检查报告的小写 SHA-256。只读取输入，不加载 SimDLL，输出保留在私有环境。
+
+```sh
+build/heat-cell-test --first-frame "$FRAME" "$CHECK"
+build-heat/heat-cuda-test --first-frame "$FRAME" "$CHECK"
+build-heat/heat-cuda-test --first-frame "$FRAME" "$CHECK" 1e-9
+```
+
+程序重验完整调用和报告哈希，从初始主格逐行取温度与质量，忽略背墙和尾部容量。统一假设比热为 1 J/(kg K)、面热导 G 为 1 W/K，零质量格绝热。负温度、负质量、非有限输入或无正容量时拒绝。取最小正热容量除以 8G 作为步长，每格邻居权重之和至多 1/2。仅执行一次封闭全网格热交换，未采用原版区域时间、材料参数、相变或源汇。极小质量可能导致步长很小。
+
+检查输入哈希、dt_s 和网格尺寸一致。first_step_changed 和 max_change_K 描述 CPU 相对初态的变化，零变化不能证明发生有效热交换。host-cell 只对照宿主公式。设备验收要求 backend=cuda，两次退出 0，严格模式 bit_equal=1，绝对容差模式 max_error_K 不超过 1e-9，能量相对漂移不超过 1e-12（初始零能量使用绝对值）。77 表示跳过。即使使用真实输入，仍是独立模型实验，physics_steps_verified 保持 0。

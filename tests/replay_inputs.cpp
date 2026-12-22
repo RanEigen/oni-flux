@@ -50,6 +50,11 @@ int main(int argc, char** argv) {
         std::memcpy(cells.data() + 14 + 12, &first, 4);
         std::memcpy(cells.data() + 14 + 16 + 12, &second, 4);
     }
+    if (kind == "captured_heat") {
+        const float pair[] = {300, 4, 400, 2};
+        std::memcpy(cells.data() + 14 + 8, pair, 8);
+        std::memcpy(cells.data() + 14 + 16 + 8, pair + 2, 8);
+    }
     cells[14 + 16] = 1; // Second element at (1,0).
     if (kind == "captured_element" || kind == "captured_drift") cells[14 + 16 * 5] = 1;
     for (int i = 0; i < 6; ++i) cells[14 + 96 + 12 * i] = 255;
