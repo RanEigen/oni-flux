@@ -98,6 +98,10 @@ void* SIM_BeginSave(int* size, int x, int y) {
     put(8, 15); put(12, 6); put(16, 6);
     *size = snapshot.size();
     if (captured) { put(12, 5); put(16, 4); *size = 29 + 36 * 5 * 4; }
+    if (captured) {
+        put(29 + 4, 0xffffffffu); // ignored border
+        put(29 + 16 * 13 + 4, 0x43960000u); // 300 K at interior (2,1)
+    }
 #ifdef REPLAY_snapshot_size
     *size = -1;
 #endif

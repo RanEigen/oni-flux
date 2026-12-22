@@ -85,7 +85,7 @@ if(BUILD_TESTING)
         target_compile_features(replay-fixture-${variant} PRIVATE cxx_std_23)
         target_compile_definitions(replay-fixture-${variant} PRIVATE REPLAY_${variant}=1)
     endforeach()
-    foreach(case IN ITEMS captured captured_bad_call captured_changed valid abi_mismatch elements_hash diseases_hash oversized_count truncated_elements
+    foreach(case IN ITEMS captured captured_drift captured_bad_call captured_changed valid abi_mismatch elements_hash diseases_hash oversized_count truncated_elements
             missing_vacuum empty_diseases snapshot_size snapshot_header snapshot_change null_update counter callback existing_report)
         set(variant valid)
         if(case MATCHES "^(snapshot_size|snapshot_header|snapshot_change|null_update|counter|callback)$")

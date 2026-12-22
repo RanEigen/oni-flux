@@ -83,6 +83,37 @@ Bytes vacuum_world(const Bytes& elements) {
     return result;
 }
 
+// Both buffers have already passed their respective layout and size checks.
+// The captured grid is unpadded, while SIMSAVE v15 includes a one-cell border.
+std::string compare_initial_grid(const Bytes& cells, const Bytes& saved, unsigned width, unsigned height) {
+    std::size_t temperature_changes = 0, mass_changes = 0, changed_cells = 0;
+    std::string first = "null";
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) {
+            const auto* source = cells.data() + 14 + 16 * (y * width + x);
+            const auto* target = saved.data() + 29 + 16 * ((y + 1) * (width + 2) + x + 1);
+            const bool temperature = word(source + 8) != word(target + 4);
+            const bool mass = word(source + 12) != word(target + 8);
+            if (!temperature && !mass) continue;
+            if (changed_cells == 0) {
+                const unsigned offset = temperature ? 8 : 12;
+                first = "{\"x\":" + std::to_string(x) + ",\"y\":" + std::to_string(y)
+                      + ",\"field\":" + quote(temperature ? "temperature" : "mass")
+                      + ",\"input_bits\":" + std::to_string(word(source + offset))
+                      + ",\"snapshot_bits\":" + std::to_string(word(target + offset - 4)) + "}";
+            }
+            ++changed_cells;
+            temperature_changes += temperature;
+            mass_changes += mass;
+        }
+    }
+    return "{\"cells\":" + std::to_string(width * height)
+         + ",\"changed_cells\":" + std::to_string(changed_cells)
+         + ",\"temperature_changes\":" + std::to_string(temperature_changes)
+         + ",\"mass_changes\":" + std::to_string(mass_changes)
+         + ",\"first_difference\":" + first + "}";
+}
+
 Bytes snapshot(BeginSave begin, EndSave end, unsigned width, unsigned height) {
     int size = 0;
     const auto* data = static_cast<const unsigned char*>(begin(&size, 0, 0));
@@ -149,6 +180,9 @@ int main(int argc, char** argv) try {
         return value;
     };
     Bytes first;
+    std::string initial_grid;
+    Bytes original_cells;
+    if (captured) original_cells.assign(world.begin(), world.begin() + 14 + 16 * (width - 2) * (height - 2));
     std::array<std::int32_t, 2> processed{};
     {
         Session session(initialize, shutdown);
@@ -163,6 +197,7 @@ int main(int argc, char** argv) try {
             throw std::runtime_error("snapshot changed at byte " + std::to_string(mismatch.first - first.begin()));
         }
         check_callback();
+        if (captured) initial_grid = compare_initial_grid(original_cells, first, width - 2, height - 2);
         require(send(3, -931446686, start) != nullptr, "Start returned null");
         send(4, -775326397, frame);
         for (int i = 0; i < (captured ? 1 : 2); ++i) {
@@ -186,6 +221,7 @@ int main(int argc, char** argv) try {
                << "\"abi_evidence_kind\":" << quote(ONI_ABI_KIND) << ','
                << "\"input_check_sha256\":" << quote(args.at("--input-check-sha256")) << ','
                << "\"pre_start_snapshot_sha256\":" << quote(sha256(first)) << ','
+               << "\"initial_grid\":" << initial_grid << ','
                << "\"snapshot_reads\":2,\"prepare_game_data_calls\":1,\"num_frames_processed\":["
                << processed[0] << "],\"events_verified\":false,\"physics_steps_verified\":0,"
                << "\"shutdown_completed\":true,\"compiler\":" << quote(__VERSION__) << "}\n";

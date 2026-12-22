@@ -62,3 +62,11 @@ timeout 30s ./build-replay/oni-sim-replay \
 程序在加载库前从同一份内存输入重新生成检查报告，核对指纹、完整性和六次调用的序号、ID、长度及 count=1。按轨迹区分单条与批量入口。初始化后只在 Start 前读取两次快照，核对带边界尺寸、原点为零及逐字节一致性。零长度 Start 使用空指针，实际录制没有保留原始指针值。仅提交一次正时间帧和一次可见性输入，不推断同步完成，不在运行中的线程上保存。
 
 观察成功要求退出 0、新报告 status=observed、snapshot_reads=2、prepare_game_data_calls=1、shutdown_completed=true。超时、信号、缺失报告均算失败。建议三次独立进程分别使用新报告，比较 pre_start_snapshot_sha256 和 num_frames_processed。返回计数允许为零，不能证明已执行物理子步。事件和原版输出对照仍未完成，physics_steps_verified 保持 0。仅用合成库验证过此路径；真实 ABI、快照布局和线程行为仍需本机确认。
+
+### 启动前温度与质量对照
+
+首帧观测报告的 `initial_grid` 对比调用原生库之前保存的输入格子与 Start 前的首张 SIMSAVE v15 快照。输入按行排列，快照假定四周各有一格边界。只检查内区温度、质量的 32 位原始位型，区分正负零，不使用容差。字段布局参考 [oni-lab 固定版本的 v15 格式](https://github.com/RanEigen/oni-lab/blob/51515e9bfc9b11b2b316e8fa46083add39312369/oni_save.cpp)，未复制其实现。该映射仍待真实输入核验。
+
+`changed_cells` 统计至少一个字段发生变化的格子，`temperature_changes` 和 `mass_changes` 分别统计两个字段。按内区 y、x 从零递增，同格先温度后质量。`first_difference` 记录首差坐标、字段及输入与快照的无符号十进制位型，无差异时为 null。报告仅供私有分析。
+
+对同一输入的三次独立运行还应核对 initial_grid 一致性。非零变化可能来自初始化处理或布局假设，保留观测结果并先查原因。零变化也不说明物理步进或事件正确。

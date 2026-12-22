@@ -39,6 +39,13 @@ int main(int argc, char** argv) {
     cells[8] = 42;
     for (int i = 0; i < 6; ++i) cells[14 + 96 + 12 * i] = 255;
     cells.back() = 73;
+    const float temperature = 300.0f;
+    std::memcpy(cells.data() + 14 + 16 * 5 + 8, &temperature, 4);
+    if (kind == "captured_drift") {
+        cells[14 + 16 * 3 + 15] = 128; // negative zero mass at (0,1)
+        cells[14 + 16 * 5 + 8] ^= 1; // one temperature bit at (2,1)
+        cells[14 + 16 * 5 + 12] = 1;
+    }
     std::vector<unsigned char> frame(28);
     frame[3] = 62; // 0.125 seconds
     frame[12] = 3;
