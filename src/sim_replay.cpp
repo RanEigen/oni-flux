@@ -1,5 +1,10 @@
 #include "native_support.hpp"
 #include "frame_inputs.hpp"
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 
 using namespace oni::native;
 
@@ -110,8 +115,51 @@ std::string difference(unsigned x, unsigned y, std::string_view field,
          + ",\"snapshot_bits\":" + std::to_string(snapshot) + "}";
 }
 
+// Sum per-cell differences directly: a small change can disappear when two
+// large, separately rounded totals are subtracted. Preserve row-major order.
+struct MassBalance {
+    long double input = 0, snapshot = 0, gain = 0, loss = 0, net = 0;
+    std::size_t negative_input = 0, negative_snapshot = 0, nonfinite_snapshot = 0;
+
+    void add(std::uint32_t before, std::uint32_t after) {
+        // read_frame_inputs rejects nonfinite input before any native call.
+        const long double a = std::bit_cast<float>(before);
+        const long double b = std::bit_cast<float>(after);
+        input += a;
+        negative_input += a < 0;
+        if (!std::isfinite(b)) {
+            ++nonfinite_snapshot;
+            return;
+        }
+        snapshot += b;
+        negative_snapshot += b < 0;
+        const long double delta = b - a;
+        net += delta;
+        if (delta > 0) gain += delta;
+        if (delta < 0) loss -= delta;
+    }
+
+    std::string json() const {
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::setprecision(std::numeric_limits<long double>::max_digits10)
+            << "{\"input\":" << input;
+        if (nonfinite_snapshot) {
+            out << ",\"snapshot\":null,\"gain\":null,\"loss\":null,\"net\":null";
+        } else {
+            out << ",\"snapshot\":" << snapshot << ",\"gain\":" << gain
+                << ",\"loss\":" << loss << ",\"net\":" << net;
+        }
+        out << ",\"negative_input\":" << negative_input
+            << ",\"negative_snapshot\":" << negative_snapshot
+            << ",\"nonfinite_snapshot\":" << nonfinite_snapshot << "}";
+        return out.str();
+    }
+};
+
 std::string compare_initial_grid(const std::vector<InitialCell>& cells, const Bytes& saved,
                                  unsigned width, unsigned height) {
+    MassBalance balance;
     std::size_t temperature_changes = 0, mass_changes = 0, changed_cells = 0, element_changes = 0;
     std::string first = "null", first_element = "null";
     for (unsigned y = 0; y < height; ++y) {
@@ -121,6 +169,7 @@ std::string compare_initial_grid(const std::vector<InitialCell>& cells, const By
             const bool element = source.element != word(target);
             const bool temperature = source.temperature != word(target + 4);
             const bool mass = source.mass != word(target + 8);
+            balance.add(source.mass, word(target + 8));
             if (!element && !temperature && !mass) continue;
             if (element && element_changes == 0) {
                 first_element = difference(x, y, "element_hash", source.element, word(target));
@@ -141,6 +190,7 @@ std::string compare_initial_grid(const std::vector<InitialCell>& cells, const By
          + ",\"temperature_changes\":" + std::to_string(temperature_changes)
          + ",\"mass_changes\":" + std::to_string(mass_changes)
          + ",\"element_changes\":" + std::to_string(element_changes)
+         + ",\"mass_balance\":" + balance.json()
          + ",\"first_element_difference\":" + first_element
          + ",\"first_difference\":" + first + "}";
 }

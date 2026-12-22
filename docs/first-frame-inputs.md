@@ -72,3 +72,7 @@ timeout 30s ./build-replay/oni-sim-replay \
 对同一输入的三次独立运行还应核对 initial_grid 一致性。非零变化可能来自初始化处理或布局假设，保留观测结果并先查原因。零变化也不说明物理步进或事件正确。
 
 输入中的元素是 16 位索引。调用原生库前，程序按本次采集的元素表将索引转换为 32 位 ID，再与快照对应格子的 element_hash 比较。element_changes 记录元素变化格数，first_element_difference 独立记录首处元素差异，即使更早的温度或质量已有变化。两者均按 ID 位型比较，不推断发生了相变。若同一格多个字段变化，changed_cells 只计一次。合成测试包含高位为 1 的 ID、仅元素变化及多个字段同时变化。真实库的元素映射仍待验证。
+
+`initial_grid.mass_balance` 只统计内区主格，排除边界和背墙。按行用 long double 累加输入和快照质量（input、snapshot）。逐格以快照减输入，正差之和为 gain，负差绝对值之和为 loss，带符号差之和为 net。净值为零仍可能出现局部变化，正负零只在位型比较中有区别。
+
+negative_input 和 negative_snapshot 分别统计有限负质量格数。输入非有限值会阻止回放。若 nonfinite_snapshot 非零，snapshot、gain、loss 和 net 均为 null，避免把部分和当成总量。这是 Start 前的初始化诊断，未核算源汇，也不能证明物理子步守恒。

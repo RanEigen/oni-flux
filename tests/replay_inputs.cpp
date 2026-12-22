@@ -43,6 +43,13 @@ int main(int argc, char** argv) {
     cells[0] = 3;
     cells[4] = 2;
     cells[8] = 42;
+    if (kind == "captured_mass" || kind == "captured_invalid_mass") {
+        cells[8] = kind == "captured_mass" ? 43 : 44;
+        const float first = cells[8] == 43 ? 4.0f : -1.0f;
+        const float second = 2.0f;
+        std::memcpy(cells.data() + 14 + 12, &first, 4);
+        std::memcpy(cells.data() + 14 + 16 + 12, &second, 4);
+    }
     cells[14 + 16] = 1; // Second element at (1,0).
     if (kind == "captured_element" || kind == "captured_drift") cells[14 + 16 * 5] = 1;
     for (int i = 0; i < 6; ++i) cells[14 + 96 + 12 * i] = 255;

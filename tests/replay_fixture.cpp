@@ -5,6 +5,7 @@
 
 namespace {
 bool captured = false;
+unsigned seed = 0;
 int state = 0;
 int reads = 0;
 int update = 0;
@@ -85,8 +86,10 @@ void* SIM_HandleMessage(int id, int length, const unsigned char* bytes) {
 }
 void* SIM_HandleMessages(int id, int length, int count, const unsigned char* bytes) {
     require(state == 3 && id == 2062421945 && length == 257 && count == 1);
-    require(word(bytes) == 3 && word(bytes + 4) == 2 && word(bytes + 8) == 42 && bytes[256] == 73);
+    require(word(bytes) == 3 && word(bytes + 4) == 2 && bytes[256] == 73);
     state = 4;
+    seed = word(bytes + 8);
+    require(seed >= 42 && seed <= 44);
     captured = true;
     return nullptr;
 }
@@ -103,6 +106,14 @@ void* SIM_BeginSave(int* size, int x, int y) {
         for (int i : {6, 7, 8, 11, 12, 13}) put(29 + 16 * i, 758759285);
         put(29 + 16 * 7, 0x80000001u);
         put(29 + 4, 0xffffffffu); // ignored border
+        put(29 + 8, 0x7f800000u); // border mass excluded
+        if (seed == 43) {
+            put(29 + 16 * 6 + 8, 0x3f800000u); // 1
+            put(29 + 16 * 7 + 8, 0x40a00000u); // 5
+        } else if (seed == 44) {
+            put(29 + 16 * 6 + 8, 0x7fc00000u); // NaN
+            put(29 + 16 * 7 + 8, 0xc0000000u); // -2
+        }
         put(29 + 16 * 13 + 4, 0x43960000u); // 300 K at interior (2,1)
     }
 #ifdef REPLAY_snapshot_size
