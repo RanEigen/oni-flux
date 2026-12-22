@@ -55,7 +55,7 @@ nix develop path:. --no-update-lock-file --command ctest --test-dir build --outp
 
 已完成[一次性真实表采集](docs/setup-capture.md)：经用户授权启动游戏并新建世界，GDB 导出同一会话的元素/病菌表、固定指纹并自动脱离，确认版本 `U60-766861-SCRPAN`。可选 `capture` shell 提供图形库及 patchelf，主程序副本及所有数据留在私有目录，安装文件不改动。
 
-另有[首帧输入采集模式](docs/first-frame-inputs.md)，保存完整初始网格、Start、帧和可见性输入；`oni-validate-frame-inputs` 只读文件并核对尺寸、顺序、指纹和未支持调用。合成测试已通过；2026-12-21 一次获准的真实启动尝试在 SimDLL 初始化前因 X11 `BadValue` 退出，未生成首帧输入。需先恢复图形/Steam 启动会话；没有采集发布输出或执行真实物理验证。
+另有[首帧输入采集模式](docs/first-frame-inputs.md)，保存完整初始网格、Start、帧和可见性输入；`oni-validate-frame-inputs` 只读文件并核对尺寸、顺序、指纹和未支持调用。合成测试已通过；真实首帧输入尚未取得。2026-12-22 的重试中 Steam 正常常驻，游戏识别到 X11 显示器后以退出码 2 结束，未触发 SimDLL 初始化。启动问题和待办见采集文档；没有采集发布输出或执行真实物理验证。
 
 该流程现已接入正式 [oni-sim-replay](docs/simdll-replay.md)：显式配置私有 ABI 头后才构建真实目标，编译校验布局并固定 ABI 指纹。真实库三个独立进程的完整报告一致，每个进程两份静态快照逐字节一致；两次 PrepareGameData 只验证发布计数。这是零时间、空区域的合成真空网格，物理验证步数仍为 0；`oni-sim-init` 保持仅初始化。
 
