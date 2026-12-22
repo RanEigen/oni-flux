@@ -21,4 +21,41 @@ int main(int argc, char** argv) {
         file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         if (!file) return 3;
     }
+    if (!kind.starts_with("captured")) return 0;
+    std::ofstream log(directory / "capture.log");
+    log << "ONI_INITIALIZE session=1\n";
+    int sequence = 0;
+    auto call = [&](const char* marker, unsigned id, std::size_t size, bool batch = false) {
+        ++sequence;
+        log << (batch ? "ONI_BATCH" : "ONI_MESSAGE") << " sequence=" << sequence
+            << " id=" << id << " length=" << size << " count=1\n"
+            << "ONI_" << marker << " bytes=" << size << " sequence=" << sequence << '\n';
+    };
+    call("ELEMENTS", 1108437482u, elements.size());
+    call("DISEASES", 825301935u, diseases.size());
+    std::vector<unsigned char> cells(14 + 6 * 40 + 3);
+    cells[0] = 3;
+    cells[4] = 2;
+    cells[8] = 42;
+    for (int i = 0; i < 6; ++i) cells[14 + 96 + 12 * i] = 255;
+    cells.back() = 73;
+    std::vector<unsigned char> frame(28);
+    frame[3] = 62; // 0.125 seconds
+    frame[12] = 3;
+    frame[16] = 2;
+    auto write = [&](const char* name, const std::vector<unsigned char>& data) {
+        std::ofstream file(directory / name, std::ios::binary);
+        file.exceptions(std::ios::failbit | std::ios::badbit);
+        if (!data.empty()) file.write(reinterpret_cast<const char*>(data.data()), data.size());
+    };
+    write("cells.bin", cells);
+    write("start.bin", {});
+    write("frame.bin", frame);
+    write("visibility.bin", {1, 2, 3, 4, 5, 6});
+    call("CELLS", 2062421945u, cells.size(), true);
+    call("START", 3363520610u, 0);
+    call("FRAME", 3519640899u, kind == "captured_bad_call" ? 27 : 28);
+    call("VISIBILITY", 1078620451u, 6);
+    log << "ONI_FIRST_FRAME_COMPLETE session=1\n";
+    return log ? 0 : 3;
 }

@@ -45,3 +45,20 @@
 新增合成测试覆盖完整候选、未知调用、截断网格、可见性长度不符、零时间、缺失/乱序、重新初始化、非有限值及失败自动脱离。默认测试无需游戏、GPU 或私人文件。
 
 2026-12-22 在已登录 Steam 会话取得完整真实首帧输入，保存在忽略目录 `local/first-frame-capture-004/`。报告为 `known_inputs_complete=true`、未支持调用数 0；游戏 build、ABI 元数据指纹和原库映射另记在私有 `audit.json`。真实 Start 为零长度消息，旧采集器曾错误要求 4 字节；现已修复，并由合成测试覆盖空文件及顺序。首帧采集仍不含原库返回数据：GDB 在首次 PrepareGameData 入口脱离，manifest 状态为 `captured-unvalidated`，物理验证步数为 0。接下来需安全运行同输入的离线回放，并另外取得原版发布字段和事件基线。
+
+## 离线首帧观测
+
+按 [私有 ABI 构建说明](simdll-replay.md#abi-与构建) 构建 oni-sim-replay。仅使用已确认同一 build、来源可信的本机库和输入。在单独的进程中运行，不需要游戏或 Steam。ONI_INPUT_CHECK_SHA256 使用采集时已核验的 input-check.json 文件哈希，不能临时对待验证目录重新计算后当作可信预期。ONI_CAPTURE_DIR 指向完整首帧目录，ONI_REPORT 指向私有目录下的新文件。
+
+```sh
+ulimit -c 0
+timeout 30s ./build-replay/oni-sim-replay \
+  --library "$ONI_SIM_LIBRARY" --expected-sha256 "$ONI_SIM_SHA256" \
+  --build "$ONI_BUILD_LABEL" --abi-sha256 "$ONI_ABI_SHA256" \
+  --first-frame "$ONI_CAPTURE_DIR" --input-check-sha256 "$ONI_INPUT_CHECK_SHA256" \
+  --report "$ONI_REPORT"
+```
+
+程序在加载库前从同一份内存输入重新生成检查报告，核对指纹、完整性和六次调用的序号、ID、长度及 count=1。按轨迹区分单条与批量入口。初始化后只在 Start 前读取两次快照，核对带边界尺寸、原点为零及逐字节一致性。零长度 Start 使用空指针，实际录制没有保留原始指针值。仅提交一次正时间帧和一次可见性输入，不推断同步完成，不在运行中的线程上保存。
+
+观察成功要求退出 0、新报告 status=observed、snapshot_reads=2、prepare_game_data_calls=1、shutdown_completed=true。超时、信号、缺失报告均算失败。建议三次独立进程分别使用新报告，比较 pre_start_snapshot_sha256 和 num_frames_processed。返回计数允许为零，不能证明已执行物理子步。事件和原版输出对照仍未完成，physics_steps_verified 保持 0。仅用合成库验证过此路径；真实 ABI、快照布局和线程行为仍需本机确认。

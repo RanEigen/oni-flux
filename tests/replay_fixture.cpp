@@ -4,6 +4,7 @@
 #include <cstring>
 
 namespace {
+bool captured = false;
 int state = 0;
 int reads = 0;
 int update = 0;
@@ -21,10 +22,23 @@ void SIM_Initialize(void (*fn)(int, void*)) {
     state = 1;
 }
 void SIM_Shutdown() {
+    if (captured) require(state == 7);
     require(state >= 1 && state <= 8 && !saving);
     state = 9;
 }
 void* SIM_HandleMessage(int id, int length, const unsigned char* bytes) {
+    if (captured) {
+        if (state == 4) {
+            require(id == -931446686 && reads == 2 && length == 0 && bytes == nullptr);
+        } else if (state == 5) {
+            require(id == -775326397 && length == 28 && word(bytes) == 0x3e000000);
+        } else {
+            require(state == 6 && id == 1078620451 && length == 6 && bytes[5] == 6);
+            update = 2; // An observation, not a verified substep count.
+        }
+        ++state;
+        return &update;
+    }
     require(bytes != nullptr);
     if (id == 1108437482) {
         require(state == 1 && length == 168 && word(bytes) == 1 && word(bytes + 4) == 758759285);
@@ -68,6 +82,13 @@ void* SIM_HandleMessage(int id, int length, const unsigned char* bytes) {
     } else require(false);
     return nullptr;
 }
+void* SIM_HandleMessages(int id, int length, int count, const unsigned char* bytes) {
+    require(state == 3 && id == 2062421945 && length == 257 && count == 1);
+    require(word(bytes) == 3 && word(bytes + 4) == 2 && word(bytes + 8) == 42 && bytes[256] == 73);
+    state = 4;
+    captured = true;
+    return nullptr;
+}
 void* SIM_BeginSave(int* size, int x, int y) {
     require(state == 4 && !saving && x == 0 && y == 0);
     saving = true;
@@ -76,6 +97,7 @@ void* SIM_BeginSave(int* size, int x, int y) {
     std::memcpy(snapshot.data(), "SIMSAVE\0", 8);
     put(8, 15); put(12, 6); put(16, 6);
     *size = snapshot.size();
+    if (captured) { put(12, 5); put(16, 4); *size = 29 + 36 * 5 * 4; }
 #ifdef REPLAY_snapshot_size
     *size = -1;
 #endif

@@ -12,7 +12,7 @@ set_target_properties(oni-sim-init PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_options(oni-sim-init PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(oni-sim-init PRIVATE OpenSSL::Crypto ${CMAKE_DL_LIBS})
 
-add_executable(oni-validate-frame-inputs src/validate_frame_inputs.cpp)
+add_executable(oni-validate-frame-inputs src/validate_frame_inputs.cpp src/frame_inputs.cpp)
 target_compile_features(oni-validate-frame-inputs PRIVATE cxx_std_23)
 set_target_properties(oni-validate-frame-inputs PROPERTIES CXX_EXTENSIONS OFF)
 target_compile_options(oni-validate-frame-inputs PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -22,7 +22,7 @@ function(add_replay_tool name header kind)
     get_filename_component(header "${header}" REALPATH)
     file(SHA256 "${header}" fingerprint)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${header}")
-    add_executable(${name} src/sim_replay.cpp src/abi_check.cpp)
+    add_executable(${name} src/sim_replay.cpp src/abi_check.cpp src/frame_inputs.cpp)
     target_compile_features(${name} PRIVATE cxx_std_23)
     set_target_properties(${name} PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -85,7 +85,7 @@ if(BUILD_TESTING)
         target_compile_features(replay-fixture-${variant} PRIVATE cxx_std_23)
         target_compile_definitions(replay-fixture-${variant} PRIVATE REPLAY_${variant}=1)
     endforeach()
-    foreach(case IN ITEMS valid abi_mismatch elements_hash diseases_hash oversized_count truncated_elements
+    foreach(case IN ITEMS captured captured_bad_call captured_changed valid abi_mismatch elements_hash diseases_hash oversized_count truncated_elements
             missing_vacuum empty_diseases snapshot_size snapshot_header snapshot_change null_update counter callback existing_report)
         set(variant valid)
         if(case MATCHES "^(snapshot_size|snapshot_header|snapshot_change|null_update|counter|callback)$")
@@ -93,6 +93,7 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME sim-replay-${case}
             COMMAND ${CMAKE_COMMAND} -DREPLAY=$<TARGET_FILE:sim-replay-test>
+                -DVALIDATOR=$<TARGET_FILE:oni-validate-frame-inputs>
                 -DLIBRARY=$<TARGET_FILE:replay-fixture-${variant}>
                 -DWRITER=$<TARGET_FILE:sim-replay-inputs>
                 -DABI_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp

@@ -41,13 +41,40 @@ elseif(CASE STREQUAL "existing_report")
     file(WRITE "${report}" "preserve me")
     set(expected "report already exists")
 endif()
-execute_process(COMMAND "${REPLAY}"
-    --library "${LIBRARY}" --expected-sha256 "${library_hash}"
-    --elements "${WORK}/elements.bin" --elements-sha256 "${elements_hash}"
-    --diseases "${WORK}/diseases.bin" --diseases-sha256 "${diseases_hash}"
+if(CASE MATCHES "^captured")
+    file(REMOVE "${WORK}/check.json")
+    execute_process(COMMAND "${VALIDATOR}" "${WORK}" "${WORK}/check.json" RESULT_VARIABLE checked)
+    if(NOT checked EQUAL 0)
+        message(FATAL_ERROR "Synthetic frame check failed")
+    endif()
+    file(SHA256 "${WORK}/check.json" check_hash)
+    set(inputs --first-frame "${WORK}" --input-check-sha256 "${check_hash}")
+    if(CASE STREQUAL "captured_changed")
+        file(WRITE "${WORK}/visibility.bin" "abcdef")
+        set(expected "input check SHA-256 mismatch")
+    elseif(CASE STREQUAL "captured_bad_call")
+        set(expected "captured call disagrees")
+    endif()
+else()
+    set(inputs --elements "${WORK}/elements.bin" --elements-sha256 "${elements_hash}"
+        --diseases "${WORK}/diseases.bin" --diseases-sha256 "${diseases_hash}")
+endif()
+execute_process(COMMAND "${REPLAY}" --library "${LIBRARY}" --expected-sha256 "${library_hash}"
+    ${inputs}
     --abi-sha256 "${abi_hash}" --build synthetic-fixture --report "${report}"
     RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 10)
-if(CASE STREQUAL "valid")
+if(CASE STREQUAL "captured")
+    file(READ "${report}" json)
+    string(JSON status GET "${json}" status)
+    string(JSON steps GET "${json}" physics_steps_verified)
+    string(JSON updates GET "${json}" prepare_game_data_calls)
+    string(JSON count GET "${json}" num_frames_processed 0)
+    string(JSON hash GET "${json}" input_check_sha256)
+    if(NOT "${result}" STREQUAL "0" OR NOT status STREQUAL "observed" OR NOT steps EQUAL 0
+       OR NOT updates EQUAL 1 OR NOT count EQUAL 2 OR NOT hash STREQUAL check_hash)
+        message(FATAL_ERROR "Incorrect first-frame observation")
+    endif()
+elseif(CASE STREQUAL "valid")
     if(NOT "${result}" STREQUAL "0")
         message(FATAL_ERROR "Replay failed: ${result}; ${stderr}")
     endif()
