@@ -83,26 +83,55 @@ Bytes vacuum_world(const Bytes& elements) {
     return result;
 }
 
-// Both buffers have already passed their respective layout and size checks.
-// The captured grid is unpadded, while SIMSAVE v15 includes a one-cell border.
-std::string compare_initial_grid(const Bytes& cells, const Bytes& saved, unsigned width, unsigned height) {
-    std::size_t temperature_changes = 0, mass_changes = 0, changed_cells = 0;
-    std::string first = "null";
+// Preserve the original values before the native library sees either buffer.
+// Capture uses table indices, whereas SIMSAVE v15 stores 32-bit element IDs.
+struct InitialCell {
+    std::uint32_t element, temperature, mass;
+};
+
+std::vector<InitialCell> initial_cells(const Bytes& cells, const Bytes& elements, std::size_t count) {
+    const auto element_count = word(elements.data());
+    std::vector<InitialCell> result;
+    result.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto* cell = cells.data() + 14 + 16 * i;
+        std::uint16_t index;
+        std::memcpy(&index, cell, sizeof(index));
+        require(index < element_count, "element index outside captured table");
+        result.push_back({word(elements.data() + 4 + 164 * index), word(cell + 8), word(cell + 12)});
+    }
+    return result;
+}
+
+std::string difference(unsigned x, unsigned y, std::string_view field,
+                       std::uint32_t input, std::uint32_t snapshot) {
+    return "{\"x\":" + std::to_string(x) + ",\"y\":" + std::to_string(y)
+         + ",\"field\":" + quote(field) + ",\"input_bits\":" + std::to_string(input)
+         + ",\"snapshot_bits\":" + std::to_string(snapshot) + "}";
+}
+
+std::string compare_initial_grid(const std::vector<InitialCell>& cells, const Bytes& saved,
+                                 unsigned width, unsigned height) {
+    std::size_t temperature_changes = 0, mass_changes = 0, changed_cells = 0, element_changes = 0;
+    std::string first = "null", first_element = "null";
     for (unsigned y = 0; y < height; ++y) {
         for (unsigned x = 0; x < width; ++x) {
-            const auto* source = cells.data() + 14 + 16 * (y * width + x);
+            const auto& source = cells[y * width + x];
             const auto* target = saved.data() + 29 + 16 * ((y + 1) * (width + 2) + x + 1);
-            const bool temperature = word(source + 8) != word(target + 4);
-            const bool mass = word(source + 12) != word(target + 8);
-            if (!temperature && !mass) continue;
+            const bool element = source.element != word(target);
+            const bool temperature = source.temperature != word(target + 4);
+            const bool mass = source.mass != word(target + 8);
+            if (!element && !temperature && !mass) continue;
+            if (element && element_changes == 0) {
+                first_element = difference(x, y, "element_hash", source.element, word(target));
+            }
             if (changed_cells == 0) {
-                const unsigned offset = temperature ? 8 : 12;
-                first = "{\"x\":" + std::to_string(x) + ",\"y\":" + std::to_string(y)
-                      + ",\"field\":" + quote(temperature ? "temperature" : "mass")
-                      + ",\"input_bits\":" + std::to_string(word(source + offset))
-                      + ",\"snapshot_bits\":" + std::to_string(word(target + offset - 4)) + "}";
+                if (temperature) first = difference(x, y, "temperature", source.temperature, word(target + 4));
+                else if (mass) first = difference(x, y, "mass", source.mass, word(target + 8));
+                else first = first_element;
             }
             ++changed_cells;
+            element_changes += element;
             temperature_changes += temperature;
             mass_changes += mass;
         }
@@ -111,6 +140,8 @@ std::string compare_initial_grid(const Bytes& cells, const Bytes& saved, unsigne
          + ",\"changed_cells\":" + std::to_string(changed_cells)
          + ",\"temperature_changes\":" + std::to_string(temperature_changes)
          + ",\"mass_changes\":" + std::to_string(mass_changes)
+         + ",\"element_changes\":" + std::to_string(element_changes)
+         + ",\"first_element_difference\":" + first_element
          + ",\"first_difference\":" + first + "}";
 }
 
@@ -181,8 +212,8 @@ int main(int argc, char** argv) try {
     };
     Bytes first;
     std::string initial_grid;
-    Bytes original_cells;
-    if (captured) original_cells.assign(world.begin(), world.begin() + 14 + 16 * (width - 2) * (height - 2));
+    std::vector<InitialCell> original_cells;
+    if (captured) original_cells = initial_cells(world, elements, (width - 2) * (height - 2));
     std::array<std::int32_t, 2> processed{};
     {
         Session session(initialize, shutdown);

@@ -14,6 +14,12 @@ int main(int argc, char** argv) {
     std::uint32_t vacuum = kind == "missing_vacuum" ? 0 : 758759285;
     std::memcpy(elements.data(), &count, 4);
     std::memcpy(elements.data() + 4, &vacuum, 4);
+    if (kind.starts_with("captured")) {
+        elements.resize(332);
+        elements[0] = 2;
+        const std::uint32_t second_id = 0x80000001u;
+        std::memcpy(elements.data() + 168, &second_id, 4);
+    }
     if (kind == "truncated_elements") elements.resize(4);
     std::vector<unsigned char> diseases(kind == "empty_diseases" ? 0 : 4);
     for (const auto& [name, bytes] : {std::pair{"elements.bin", elements}, std::pair{"diseases.bin", diseases}}) {
@@ -37,6 +43,8 @@ int main(int argc, char** argv) {
     cells[0] = 3;
     cells[4] = 2;
     cells[8] = 42;
+    cells[14 + 16] = 1; // Second element at (1,0).
+    if (kind == "captured_element" || kind == "captured_drift") cells[14 + 16 * 5] = 1;
     for (int i = 0; i < 6; ++i) cells[14 + 96 + 12 * i] = 255;
     cells.back() = 73;
     const float temperature = 300.0f;

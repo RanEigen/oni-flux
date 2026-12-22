@@ -41,7 +41,8 @@ void* SIM_HandleMessage(int id, int length, const unsigned char* bytes) {
     }
     require(bytes != nullptr);
     if (id == 1108437482) {
-        require(state == 1 && length == 168 && word(bytes) == 1 && word(bytes + 4) == 758759285);
+        require(state == 1 && (length == 168 || length == 332));
+        require(length == 4 + 164 * static_cast<int>(word(bytes)) && word(bytes + 4) == 758759285);
         state = 2;
     } else if (id == 825301935) {
         require(state == 2 && length == 4 && word(bytes) == 0);
@@ -99,6 +100,8 @@ void* SIM_BeginSave(int* size, int x, int y) {
     *size = snapshot.size();
     if (captured) { put(12, 5); put(16, 4); *size = 29 + 36 * 5 * 4; }
     if (captured) {
+        for (int i : {6, 7, 8, 11, 12, 13}) put(29 + 16 * i, 758759285);
+        put(29 + 16 * 7, 0x80000001u);
         put(29 + 4, 0xffffffffu); // ignored border
         put(29 + 16 * 13 + 4, 0x43960000u); // 300 K at interior (2,1)
     }
