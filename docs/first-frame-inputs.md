@@ -45,3 +45,66 @@
 新增合成测试覆盖完整候选、未知调用、截断网格、可见性长度不符、零时间、缺失/乱序、重新初始化、非有限值及失败自动脱离。默认测试无需游戏、GPU 或私人文件。
 
 2026-12-22 在已登录 Steam 会话取得完整真实首帧输入，保存在忽略目录 `local/first-frame-capture-004/`。报告为 `known_inputs_complete=true`、未支持调用数 0；游戏 build、ABI 元数据指纹和原库映射另记在私有 `audit.json`。真实 Start 为零长度消息，旧采集器曾错误要求 4 字节；现已修复，并由合成测试覆盖空文件及顺序。首帧采集仍不含原库返回数据：GDB 在首次 PrepareGameData 入口脱离，manifest 状态为 `captured-unvalidated`，物理验证步数为 0。接下来需安全运行同输入的离线回放，并另外取得原版发布字段和事件基线。
+
+## 离线首帧观测
+
+按 [私有 ABI 构建说明](simdll-replay.md#abi-与构建) 构建 oni-sim-replay。仅使用已确认同一 build、来源可信的本机库和输入。在单独的进程中运行，不需要游戏或 Steam。ONI_INPUT_CHECK_SHA256 使用采集时已核验的 input-check.json 文件哈希，不能临时对待验证目录重新计算后当作可信预期。ONI_CAPTURE_DIR 指向完整首帧目录，ONI_REPORT 指向私有目录下的新文件。
+
+```sh
+ulimit -c 0
+timeout 30s ./build-replay/oni-sim-replay \
+  --library "$ONI_SIM_LIBRARY" --expected-sha256 "$ONI_SIM_SHA256" \
+  --build "$ONI_BUILD_LABEL" --abi-sha256 "$ONI_ABI_SHA256" \
+  --first-frame "$ONI_CAPTURE_DIR" --input-check-sha256 "$ONI_INPUT_CHECK_SHA256" \
+  --report "$ONI_REPORT"
+```
+
+程序在加载库前从同一份内存输入重新生成检查报告，核对指纹、完整性和六次调用的序号、ID、长度及 count=1。按轨迹区分单条与批量入口。初始化后只在 Start 前读取两次快照，核对带边界尺寸、原点为零及逐字节一致性。零长度 Start 使用空指针，实际录制没有保留原始指针值。仅提交一次正时间帧和一次可见性输入，不推断同步完成，不在运行中的线程上保存。
+
+观察成功要求退出 0、新报告 status=observed、snapshot_reads=2、prepare_game_data_calls=1、shutdown_completed=true。超时、信号、缺失报告均算失败。建议三次独立进程分别使用新报告，比较 pre_start_snapshot_sha256 和 num_frames_processed。返回计数允许为零，不能证明已执行物理子步。事件和原版输出对照仍未完成，physics_steps_verified 保持 0。仅用合成库验证过此路径；真实 ABI、快照布局和线程行为仍需本机确认。
+
+### 启动前温度、质量与元素对照
+
+首帧观测报告的 `initial_grid` 对比调用原生库之前保存的输入格子与 Start 前的首张 SIMSAVE v15 快照。输入按行排列，快照假定四周各有一格边界。检查内区温度、质量和元素 ID 的 32 位原始位型，区分正负零，不使用容差。字段布局参考 [oni-lab 固定版本的 v15 格式](https://github.com/RanEigen/oni-lab/blob/51515e9bfc9b11b2b316e8fa46083add39312369/oni_save.cpp)，未复制其实现。该映射仍待真实输入核验。
+
+`changed_cells` 统计至少一个字段发生变化的格子，`temperature_changes` 和 `mass_changes` 分别统计两个字段。按内区 y、x 从零递增，同格按温度、质量、元素 ID 排序。`first_difference` 记录首差坐标、字段及输入与快照的无符号十进制位型，无差异时为 null。报告仅供私有分析。
+
+对同一输入的三次独立运行还应核对 initial_grid 一致性。非零变化可能来自初始化处理或布局假设，保留观测结果并先查原因。零变化也不说明物理步进或事件正确。
+
+输入中的元素是 16 位索引。调用原生库前，程序按本次采集的元素表将索引转换为 32 位 ID，再与快照对应格子的 element_hash 比较。element_changes 记录元素变化格数，first_element_difference 独立记录首处元素差异，即使更早的温度或质量已有变化。两者均按 ID 位型比较，不推断发生了相变。若同一格多个字段变化，changed_cells 只计一次。合成测试包含高位为 1 的 ID、仅元素变化及多个字段同时变化。真实库的元素映射仍待验证。
+
+`initial_grid.mass_balance` 只统计内区主格，排除边界和背墙。按行用 long double 累加输入和快照质量（input、snapshot）。逐格以快照减输入，正差之和为 gain，负差绝对值之和为 loss，带符号差之和为 net。净值为零仍可能出现局部变化，正负零只在位型比较中有区别。
+
+negative_input 和 negative_snapshot 分别统计有限负质量格数。输入非有限值会阻止回放。若 nonfinite_snapshot 非零，snapshot、gain、loss 和 net 均为 null，避免把部分和当成总量。这是 Start 前的初始化诊断，未核算源汇，也不能证明物理子步守恒。
+
+### 同一首帧网格的离线热交换对照
+
+在 README 的默认测试构建或 CUDA 测试构建后，令 FRAME 指向私有采集目录，CHECK 为已经独立核验的输入检查报告的小写 SHA-256。只读取输入，不加载 SimDLL，输出保留在私有环境。
+
+```sh
+build/heat-cell-test --first-frame "$FRAME" "$CHECK"
+build-heat/heat-cuda-test --first-frame "$FRAME" "$CHECK"
+build-heat/heat-cuda-test --first-frame "$FRAME" "$CHECK" 1e-9
+```
+
+程序重验完整调用和报告哈希，从初始主格逐行取温度与质量，忽略背墙和尾部容量。统一假设比热为 1 J/(kg K)、面热导 G 为 1 W/K，零质量格绝热。负温度、负质量、非有限输入或无正容量时拒绝。取最小正热容量除以 8G 作为步长，每格邻居权重之和至多 1/2。仅执行一次封闭全网格热交换，未采用原版区域时间、材料参数、相变或源汇。极小质量可能导致步长很小。
+
+检查输入哈希、dt_s 和网格尺寸一致。first_step_changed 和 max_change_K 描述 CPU 相对初态的变化，零变化不能证明发生有效热交换。host-cell 只对照宿主公式。设备验收要求 backend=cuda，两次退出 0，严格模式 bit_equal=1，绝对容差模式 max_error_K 不超过 1e-9，能量相对漂移不超过 1e-12（初始零能量使用绝对值）。77 表示跳过。即使使用真实输入，仍是独立模型实验，physics_steps_verified 保持 0。
+
+### 可选的元素比热模式
+
+仅在已核验同一 build 的私有 ABI 头、元素表和比热字段语义后使用。MEMBER 是该头中 oni_sim::Element 的比热成员名，ABI_SHA 是该头已核验的小写 SHA-256。字段必须是 float。不得把测试头中的字段名或偏移套到真实输入。头文件指纹和编译检查只能核对布局，不能判定一个 float 的物理含义。
+
+在 CUDA 开发环境中运行以下命令。仅做宿主对照时可去掉 CUDA 配置、设备目标及最后两行。
+
+```sh
+cmake -S . -B build-material -G Ninja -DBUILD_TESTING=ON \
+  "-DONI_SIM_ABI_HEADER=$ONI_ABI_HEADER" "-DONI_SPECIFIC_HEAT_MEMBER=$MEMBER" \
+  -DONI_CUDA_HEAT=ON -DCMAKE_CUDA_ARCHITECTURES=89
+cmake --build build-material --target heat-cell-test heat-cuda-test
+build-material/heat-cell-test --material-frame "$FRAME" "$CHECK" "$ABI_SHA"
+build-material/heat-cuda-test --material-frame "$FRAME" "$CHECK" "$ABI_SHA"
+build-material/heat-cuda-test --material-frame "$FRAME" "$CHECK" "$ABI_SHA" 1e-9
+```
+
+按每格的元素索引查表，以质量乘比热作为热容量。零质量格绝热，正质量格的比热必须有限且大于零，否则拒绝。面热导仍统一取 1，model_dt 为最小正热容量除以 8 的模型步长，未换算成游戏秒。沿用上方逐位、绝对误差和能量验收条件，并核对 model=material-capacity、ABI 指纹、比热偏移和 model_dt 一致。结果只验证给定材料容量下的独立热模型，尚未校准原版传热规律。

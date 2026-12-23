@@ -2,7 +2,7 @@
 
 ## 已实现的范围
 
-`oni-sim-replay` 将上轮私有探针的流程接入 C++23/CMake。它只支持一个固定案例：真实元素/病菌表、4×4 合成真空网格、种子 12345、零时间和空活动区域。它不是通用消息执行器，也不接受任意游戏帧。
+`oni-sim-replay` 将上轮私有探针的流程接入 C++23/CMake。下文介绍默认模式的固定案例：真实元素/病菌表、4×4 合成真空网格、种子 12345、零时间和空活动区域。另有[首帧离线观测模式](first-frame-inputs.md#离线首帧观测)，仅接受通过完整性与指纹检查的六条已知调用。
 
 调用顺序：Initialize → 两张表 → InitializeFromCells → 两次 BeginSave/EndSave → Start → 一个空 NewGameFrame → 两次 PrepareGameData → Shutdown。原有 `oni-sim-init` 仍只初始化、分配并关闭。
 
