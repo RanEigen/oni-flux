@@ -20,6 +20,11 @@ int main(int argc, char** argv) {
         const std::uint32_t second_id = 0x80000001u;
         std::memcpy(elements.data() + 168, &second_id, 4);
     }
+    if (kind == "captured_heat" || kind == "captured_bad_heat") {
+        const float cp[] = {2, kind == "captured_heat" ? 8.0f : 0.0f};
+        std::memcpy(elements.data() + 4 + 12, cp, 4);
+        std::memcpy(elements.data() + 168 + 12, cp + 1, 4);
+    }
     if (kind == "truncated_elements") elements.resize(4);
     std::vector<unsigned char> diseases(kind == "empty_diseases" ? 0 : 4);
     for (const auto& [name, bytes] : {std::pair{"elements.bin", elements}, std::pair{"diseases.bin", diseases}}) {
@@ -50,7 +55,7 @@ int main(int argc, char** argv) {
         std::memcpy(cells.data() + 14 + 12, &first, 4);
         std::memcpy(cells.data() + 14 + 16 + 12, &second, 4);
     }
-    if (kind == "captured_heat") {
+    if (kind == "captured_heat" || kind == "captured_bad_heat") {
         const float pair[] = {300, 4, 400, 2};
         std::memcpy(cells.data() + 14 + 8, pair, 8);
         std::memcpy(cells.data() + 14 + 16 + 8, pair + 2, 8);

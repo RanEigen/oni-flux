@@ -90,3 +90,21 @@ build-heat/heat-cuda-test --first-frame "$FRAME" "$CHECK" 1e-9
 程序重验完整调用和报告哈希，从初始主格逐行取温度与质量，忽略背墙和尾部容量。统一假设比热为 1 J/(kg K)、面热导 G 为 1 W/K，零质量格绝热。负温度、负质量、非有限输入或无正容量时拒绝。取最小正热容量除以 8G 作为步长，每格邻居权重之和至多 1/2。仅执行一次封闭全网格热交换，未采用原版区域时间、材料参数、相变或源汇。极小质量可能导致步长很小。
 
 检查输入哈希、dt_s 和网格尺寸一致。first_step_changed 和 max_change_K 描述 CPU 相对初态的变化，零变化不能证明发生有效热交换。host-cell 只对照宿主公式。设备验收要求 backend=cuda，两次退出 0，严格模式 bit_equal=1，绝对容差模式 max_error_K 不超过 1e-9，能量相对漂移不超过 1e-12（初始零能量使用绝对值）。77 表示跳过。即使使用真实输入，仍是独立模型实验，physics_steps_verified 保持 0。
+
+### 可选的元素比热模式
+
+仅在已核验同一 build 的私有 ABI 头、元素表和比热字段语义后使用。MEMBER 是该头中 oni_sim::Element 的比热成员名，ABI_SHA 是该头已核验的小写 SHA-256。字段必须是 float。不得把测试头中的字段名或偏移套到真实输入。头文件指纹和编译检查只能核对布局，不能判定一个 float 的物理含义。
+
+在 CUDA 开发环境中运行以下命令。仅做宿主对照时可去掉 CUDA 配置、设备目标及最后两行。
+
+```sh
+cmake -S . -B build-material -G Ninja -DBUILD_TESTING=ON \
+  "-DONI_SIM_ABI_HEADER=$ONI_ABI_HEADER" "-DONI_SPECIFIC_HEAT_MEMBER=$MEMBER" \
+  -DONI_CUDA_HEAT=ON -DCMAKE_CUDA_ARCHITECTURES=89
+cmake --build build-material --target heat-cell-test heat-cuda-test
+build-material/heat-cell-test --material-frame "$FRAME" "$CHECK" "$ABI_SHA"
+build-material/heat-cuda-test --material-frame "$FRAME" "$CHECK" "$ABI_SHA"
+build-material/heat-cuda-test --material-frame "$FRAME" "$CHECK" "$ABI_SHA" 1e-9
+```
+
+按每格的元素索引查表，以质量乘比热作为热容量。零质量格绝热，正质量格的比热必须有限且大于零，否则拒绝。面热导仍统一取 1，model_dt 为最小正热容量除以 8 的模型步长，未换算成游戏秒。沿用上方逐位、绝对误差和能量验收条件，并核对 model=material-capacity、ABI 指纹、比热偏移和 model_dt 一致。结果只验证给定材料容量下的独立热模型，尚未校准原版传热规律。

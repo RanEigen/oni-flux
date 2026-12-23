@@ -1,3 +1,8 @@
+#ifdef ONI_HEAT_HEADER
+#include ONI_HEAT_HEADER
+#endif
+#include <cstddef>
+#include <type_traits>
 #include "heat_step.hpp"
 #include "frame_inputs.hpp"
 #include "native_support.hpp"
@@ -109,8 +114,35 @@ void synthetic(std::size_t width, std::size_t height, int steps, double limit, b
     compare(width, std::move(t), c, 0.125, steps, limit, strict);
 }
 
-void captured(const char* directory, std::string_view expected, double limit, bool strict) {
+#ifdef ONI_HEAT_HEADER
+using Material = oni_sim::Element;
+static_assert(std::is_standard_layout_v<Material> && sizeof(Material) == 164);
+static_assert(offsetof(Material, id) == 0);
+static_assert(std::is_same_v<decltype(Material::ONI_HEAT_MEMBER), float>);
+static_assert(offsetof(Material, ONI_HEAT_MEMBER) >= sizeof(std::uint32_t));
+
+// read_frame_inputs has checked every cell index and the full table size.
+double specific_heat(const oni::native::FrameInputs& input, const unsigned char* cell) {
+    std::uint16_t index;
+    std::memcpy(&index, cell, sizeof(index));
+    const auto* element = input.files.at("elements").data() + 4 + sizeof(Material) * index;
+    float value;
+    std::memcpy(&value, element + offsetof(Material, ONI_HEAT_MEMBER), sizeof(value));
+    oni::native::require(std::isfinite(value) && value > 0,
+                         "invalid specific heat at element index " + std::to_string(index));
+    return value;
+}
+#endif
+
+void captured(const char* directory, std::string_view expected, const char* abi, double limit, bool strict) {
     using namespace oni::native;
+    if (abi) {
+#ifdef ONI_HEAT_HEADER
+        require(std::string_view(abi) == ONI_HEAT_SHA256, "heat ABI fingerprint mismatch");
+#else
+        throw std::invalid_argument("material heat not configured");
+#endif
+    }
     const auto input = read_frame_inputs(directory, true);
     const auto hash = sha256({input.report.begin(), input.report.end()});
     require(hash == expected, "input check SHA-256 mismatch");
@@ -128,14 +160,27 @@ void captured(const char* directory, std::string_view expected, double limit, bo
         std::memcpy(&mass, cell + 12, 4);
         require(temperature >= 0 && mass >= 0, "negative temperature or mass at cell " + std::to_string(i));
         t[i] = temperature;
-        capacity[i] = mass; // Uniform unit specific heat, independent of element ID.
+        capacity[i] = mass;
+#ifdef ONI_HEAT_HEADER
+        if (abi && mass > 0) capacity[i] *= specific_heat(input, cell);
+#endif
         if (mass > 0) minimum = std::min(minimum, capacity[i]);
     }
     require(std::isfinite(minimum), "no positive heat capacity");
     // Four neighbors at most, so the sum of weights is at most one half.
     const double dt = minimum / 8;
-    std::cout << std::setprecision(17) << "model=uniform-heat input_check_sha256=" << hash
-              << " specific_heat=1 conductance=1 dt_s=" << dt << " physics_steps_verified=0\n";
+    std::cout << std::setprecision(17) << "input_check_sha256=" << hash;
+#ifdef ONI_HEAT_HEADER
+    if (abi) {
+        std::cout << " model=material-capacity abi_sha256=" << abi
+                  << " specific_heat_offset=" << offsetof(Material, ONI_HEAT_MEMBER)
+                  << " conductance=1 model_dt=" << dt;
+    } else
+#endif
+    {
+        std::cout << " model=uniform-heat specific_heat=1 conductance=1 dt_s=" << dt;
+    }
+    std::cout << " physics_steps_verified=0\n";
     compare(width, std::move(t), capacity, dt, 1, limit, strict);
 }
 
@@ -143,10 +188,13 @@ void captured(const char* directory, std::string_view expected, double limit, bo
 
 int main(int argc, char** argv) {
     try {
-        const bool frame = argc > 1 && std::string_view(argv[1]) == "--first-frame";
-        if (frame ? (argc != 4 && argc != 5) : argc > 2)
-            throw std::invalid_argument("usage: heat comparison [--first-frame DIRECTORY CHECK_SHA256] [absolute_tolerance_K]");
-        const bool strict = argc == (frame ? 4 : 1);
+        const bool material = argc > 1 && std::string_view(argv[1]) == "--material-frame";
+        const bool frame = material || (argc > 1 && std::string_view(argv[1]) == "--first-frame");
+        const int required = material ? 5 : (frame ? 4 : 1);
+        if (argc < required || argc > required + 1)
+            throw std::invalid_argument("usage: heat comparison [--first-frame DIR HASH | "
+                                        "--material-frame DIR HASH ABI_SHA256] [absolute_tolerance_K]");
+        const bool strict = argc == required;
         const double limit = strict ? 0 : tolerance(argv[argc - 1]);
 #ifdef ONI_TEST_CUDA
         if (!oni_flux::CudaHeat::available()) return 77;
@@ -155,7 +203,7 @@ int main(int argc, char** argv) {
         std::cout << "backend=host-cell\n";
 #endif
         if (frame) {
-            captured(argv[2], argv[3], limit, strict);
+            captured(argv[2], argv[3], material ? argv[4] : nullptr, limit, strict);
             return 0;
         }
         synthetic(1, 1, 1, limit, strict);

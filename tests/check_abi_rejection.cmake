@@ -1,6 +1,6 @@
 file(MAKE_DIRECTORY "${WORK}")
 file(READ "${HEADER}" header)
-string(REPLACE "opaque[160]" "opaque[156]" header "${header}")
+string(REPLACE "struct Element {" "struct Element { int extra;" header "${header}")
 file(WRITE "${WORK}/wrong.hpp" "${header}")
 execute_process(COMMAND "${COMPILER}" -std=c++23 -fsyntax-only
     "-DONI_SIM_ABI_HEADER=\"${WORK}/wrong.hpp\"" "${SOURCE}"

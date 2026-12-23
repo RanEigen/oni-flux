@@ -37,6 +37,19 @@ if(ONI_SIM_ABI_HEADER)
     add_replay_tool(oni-sim-replay "${ONI_SIM_ABI_HEADER}" private-metadata)
 endif()
 
+# Select a verified float member from the same build's private metadata.
+set(ONI_SPECIFIC_HEAT_MEMBER "" CACHE STRING "Verified Element specific heat member name")
+function(enable_material_heat target header member)
+    if(NOT member MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+        message(FATAL_ERROR "Expected a single Element member name")
+    endif()
+    get_filename_component(header "${header}" REALPATH)
+    file(SHA256 "${header}" fingerprint)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${header}")
+    target_compile_definitions(${target} PRIVATE
+        ONI_HEAT_HEADER="${header}" ONI_HEAT_SHA256="${fingerprint}" ONI_HEAT_MEMBER=${member})
+endfunction()
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(heat-step-test src/heat_step.cpp tests/heat_step.cpp)
@@ -52,6 +65,12 @@ if(BUILD_TESTING)
     target_compile_features(heat-cell-test PRIVATE cxx_std_23)
     set_target_properties(heat-cell-test PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_options(heat-cell-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ONI_SPECIFIC_HEAT_MEMBER)
+        if(NOT ONI_SIM_ABI_HEADER)
+            message(FATAL_ERROR "Material heat requires ONI_SIM_ABI_HEADER")
+        endif()
+        enable_material_heat(heat-cell-test "${ONI_SIM_ABI_HEADER}" "${ONI_SPECIFIC_HEAT_MEMBER}")
+    endif()
     add_test(NAME heat-cell-host COMMAND heat-cell-test)
 
     option(ONI_CUDA_HEAT "Build CUDA heat correctness tests" OFF)
@@ -66,6 +85,9 @@ if(BUILD_TESTING)
         set_target_properties(heat-cuda-test PROPERTIES
             CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
             CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF)
+        if(ONI_SPECIFIC_HEAT_MEMBER)
+            enable_material_heat(heat-cuda-test "${ONI_SIM_ABI_HEADER}" "${ONI_SPECIFIC_HEAT_MEMBER}")
+        endif()
         add_test(NAME heat-cuda-bits COMMAND heat-cuda-test)
         add_test(NAME heat-cuda-absolute COMMAND heat-cuda-test 1e-9)
         set_tests_properties(heat-cuda-bits heat-cuda-absolute PROPERTIES
@@ -82,8 +104,15 @@ if(BUILD_TESTING)
     add_replay_tool(sim-replay-test "${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp" synthetic-fixture)
     add_executable(sim-replay-inputs tests/replay_inputs.cpp)
     target_compile_features(sim-replay-inputs PRIVATE cxx_std_23)
+    add_executable(heat-material-fixture src/heat_step.cpp src/frame_inputs.cpp tests/heat_compare.cpp)
+    target_include_directories(heat-material-fixture PRIVATE src)
+    target_compile_features(heat-material-fixture PRIVATE cxx_std_23)
+    target_link_libraries(heat-material-fixture PRIVATE OpenSSL::Crypto)
+    enable_material_heat(heat-material-fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp" fixtureHeat)
     add_test(NAME heat-first-frame
         COMMAND ${CMAKE_COMMAND} -DHEAT=$<TARGET_FILE:heat-cell-test>
+            -DMATERIAL=$<TARGET_FILE:heat-material-fixture>
+            -DABI_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp
             -DVALIDATOR=$<TARGET_FILE:oni-validate-frame-inputs>
             -DWRITER=$<TARGET_FILE:sim-replay-inputs>
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-heat-first-frame
