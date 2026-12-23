@@ -27,6 +27,11 @@ int main(int argc, char** argv) {
         const float k[] = {1, 3};
         std::memcpy(elements.data() + 4 + 16, k, 4);
         std::memcpy(elements.data() + 168 + 16, k + 1, 4);
+        const float gas[] = {1, 1, 2}, solid[] = {3, 1, 1};
+        std::memcpy(elements.data() + 4 + 20, gas, 12);
+        std::memcpy(elements.data() + 168 + 20, solid, 12);
+        elements[4 + 32] = 0x81;
+        elements[168 + 32] = 3;
     }
     if (kind == "truncated_elements") elements.resize(4);
     std::vector<unsigned char> diseases(kind == "empty_diseases" ? 0 : 4);
@@ -60,6 +65,8 @@ int main(int argc, char** argv) {
     }
     if (kind == "captured_heat" || kind == "captured_bad_heat") {
         const float pair[] = {300, 4, 400, 2};
+        cells[14 + 3] = 85;
+        cells[14 + 16 + 3] = 255;
         std::memcpy(cells.data() + 14 + 8, pair, 8);
         std::memcpy(cells.data() + 14 + 16 + 8, pair + 2, 8);
     }

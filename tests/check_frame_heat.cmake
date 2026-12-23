@@ -41,6 +41,12 @@ foreach(case IN ITEMS captured_heat captured_bad_heat)
            OR NOT out MATCHES "bit_equal=1 first_step_changed=2 max_change_K=6[.]25 max_error_K=0 max_relative_energy_drift=0")
             message(FATAL_ERROR "Unexpected material heat result: ${out} ${err}")
         endif()
+        execute_process(COMMAND "${MATERIAL}" --ordered-frame "${WORK}" "${hash}" "${abi}"
+            RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE err)
+        if(NOT result STREQUAL "0" OR NOT out MATCHES "model=ordered-full-grid"
+           OR NOT out MATCHES "steps=1 max_change_K=1[.]66666 energy_delta=-0[.]000244141")
+            message(FATAL_ERROR "Unexpected ordered material result: ${out} ${err}")
+        endif()
         execute_process(COMMAND "${MATERIAL}" --material-frame "${WORK}" "${hash}" "${wrong}"
             RESULT_VARIABLE result ERROR_VARIABLE err)
         if(NOT result STREQUAL "1" OR NOT err MATCHES "heat ABI fingerprint mismatch")

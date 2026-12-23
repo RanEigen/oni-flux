@@ -1,3 +1,4 @@
+#include "conduction_contacts.hpp"
 #include "ordered_conduction.hpp"
 #include "heat_step.hpp"
 
@@ -44,6 +45,31 @@ long double energy(const Grid& t, const Grid& c) {
     return sum;
 }
 
+void material_faces() {
+    using namespace oni_flux;
+    ConductionCell cells[] = {{300, 1, 0, 0}, {400, 2, 0, 0}};
+    ContactMaterial m[] = {{1, {1, 1, 2}, 1, 255}, {4, {3, 1, 1}, 3, 255}};
+    prepare_contacts(2, cells, m);
+    check(cells[0].right == 12 && cells[0].above == 0 && cells[1].right == 0, "geometric contact");
+    m[1].insulation = 85;
+    prepare_contacts(1, cells, m);
+    const float insulated = cells[0].above;
+    check(cells[0].right == 0 && std::abs(insulated - 8.f / 3) < 1e-6f, "insulated contact");
+    std::swap(m[0], m[1]);
+    prepare_contacts(2, cells, m);
+    check(cells[0].right == insulated, "asymmetric contact");
+    m[0].insulation = 0;
+    prepare_contacts(2, cells, m);
+    check(cells[0].right == 0, "blocked contact");
+    m[0].surface[0] = std::numeric_limits<float>::infinity();
+    try {
+        prepare_contacts(2, cells, m);
+    } catch (const std::invalid_argument&) {
+        return;
+    }
+    throw std::runtime_error("nonfinite contact accepted");
+}
+
 void ordered_contacts() {
     using oni_flux::ConductionCell;
     using oni_flux::ordered_conduction_cell;
@@ -73,6 +99,7 @@ void ordered_contacts() {
 
 void run() {
     ordered_contacts();
+    material_faces();
     // A 20 J transfer cools the first cell by 10 K and warms the second by 5 K.
     const Grid pair{340, 300};
     exact(heat_step(2, pair, Grid{2, 4}, 2, 0.25), {330, 305});

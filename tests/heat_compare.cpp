@@ -1,3 +1,4 @@
+#include "conduction_contacts.hpp"
 #include "ordered_conduction.hpp"
 #ifdef ONI_HEAT_HEADER
 #include ONI_HEAT_HEADER
@@ -106,31 +107,22 @@ void compare(std::size_t width, Grid t, const Grid& c, double dt, int steps, dou
               << " max_error_K=" << max_error << " max_relative_energy_drift=" << peak_drift << '\n';
 }
 
-// SHA-256 of little-endian float temperatures from the external sweep, not
-// from this gather. See docs/ordered-conduction.md for the reference boundary.
-void ordered_region(double limit, bool strict) {
+void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells,
+                 double limit, bool strict, bool regression) {
     using namespace oni_flux;
-    constexpr std::size_t width = 31, count = width * 17;
-    std::vector<ConductionCell> cells(count);
-    std::uint32_t seed = 20261223;
-    const auto draw = [&] { return seed = 1664525u * seed + 1013904223u; };
-    for (std::size_t i = 0; i < count; ++i) {
-        auto& cell = cells[i];
-        cell.temperature = 250 + (draw() % 10000) / 37.f;
-        cell.capacity = i % 17 == 5 ? 0.f : 1 + (draw() % 1000) / 31.f;
-        cell.right = i % 19 == 0 ? 0.f : (draw() % 1000) / 49.f;
-        cell.above = (draw() % 1000) / 11.f;
-    }
+    const auto count = cells.size();
     const auto total = [](const auto& grid) {
         long double value = 0;
         for (const auto& cell : grid) value += static_cast<long double>(cell.capacity) * cell.temperature;
         return value;
     };
     const long double initial = total(cells);
+    const int steps = regression ? 10000 : 1;
+    float max_change = 0;
     long double peak = 0;
     std::vector<float> next(count);
 #ifdef ONI_TEST_CUDA
-    {
+    if (regression) {
         ConductionCell corner[] = {{}, {4, 1, 0, 0}, {100, 1, 100, 0}, {0.5f, 1, 0, 0}};
         CudaConduction order(2, corner);
         order.advance();
@@ -146,10 +138,14 @@ void ordered_region(double limit, bool strict) {
     (void)strict;
     const auto& result = cells;
 #endif
-    for (int step = 1; step <= 10000; ++step) {
+    for (int step = 1; step <= steps; ++step) {
         for (std::size_t i = 0; i < count; ++i)
             next[i] = ordered_conduction_cell(cells.data(), i, width, count);
-        for (std::size_t i = 0; i < count; ++i) cells[i].temperature = next[i];
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(next[i]) || next[i] < 0) throw std::runtime_error("invalid ordered temperature");
+            if (!regression) max_change = std::max(max_change, std::abs(next[i] - cells[i].temperature));
+            cells[i].temperature = next[i];
+        }
 #ifdef ONI_TEST_CUDA
         device.advance();
         device.download(result);
@@ -167,6 +163,11 @@ void ordered_region(double limit, bool strict) {
             if (fail) throw std::runtime_error("ordered device temperature mismatch");
         }
 #endif
+        if (!regression) {
+            std::cout << "ordered_region steps=1 max_change_K=" << max_change
+                      << " energy_delta=" << total(result) - initial << '\n';
+            return;
+        }
         peak = std::max(peak, std::abs(total(result) - initial) / initial);
         if (peak > 1e-6L) throw std::runtime_error("ordered energy drift at step " + std::to_string(step));
         const char* expected = nullptr;
@@ -184,6 +185,24 @@ void ordered_region(double limit, bool strict) {
         }
     }
     std::cout << "ordered_region steps=10000 external_checkpoints=4 peak_relative_drift=" << peak << '\n';
+}
+
+// SHA-256 of little-endian float temperatures from the external sweep, not
+// from this gather. See docs/ordered-conduction.md for the reference boundary.
+void ordered_region(double limit, bool strict) {
+    using namespace oni_flux;
+    constexpr std::size_t width = 31, count = width * 17;
+    std::vector<ConductionCell> cells(count);
+    std::uint32_t seed = 20261223;
+    const auto draw = [&] { return seed = 1664525u * seed + 1013904223u; };
+    for (std::size_t i = 0; i < count; ++i) {
+        auto& cell = cells[i];
+        cell.temperature = 250 + (draw() % 10000) / 37.f;
+        cell.capacity = i % 17 == 5 ? 0.f : 1 + (draw() % 1000) / 31.f;
+        cell.right = i % 19 == 0 ? 0.f : (draw() % 1000) / 49.f;
+        cell.above = (draw() % 1000) / 11.f;
+    }
+    run_ordered(width, cells, limit, strict, true);
 }
 
 void synthetic(std::size_t width, std::size_t height, int steps, double limit, bool strict, bool heterogeneous = false) {
@@ -230,7 +249,7 @@ void read_material(const oni::native::FrameInputs& input, const unsigned char* c
 }
 #endif
 
-void captured(const char* directory, std::string_view expected, const char* abi, double limit, bool strict) {
+void captured(const char* directory, std::string_view expected, const char* abi, double limit, bool strict, bool ordered) {
     using namespace oni::native;
     if (abi) {
 #ifdef ONI_HEAT_HEADER
@@ -239,6 +258,9 @@ void captured(const char* directory, std::string_view expected, const char* abi,
         throw std::invalid_argument("material heat not configured");
 #endif
     }
+#ifndef ONI_ORDERED_MATERIALS
+    if (ordered) throw std::invalid_argument("ordered materials not configured");
+#endif
     const auto input = read_frame_inputs(directory, true);
     const auto hash = sha256({input.report.begin(), input.report.end()});
     require(hash == expected, "input check SHA-256 mismatch");
@@ -247,6 +269,49 @@ void captured(const char* directory, std::string_view expected, const char* abi,
     std::memcpy(&width, cells.data(), 4);
     std::memcpy(&height, cells.data() + 4, 4);
     const std::size_t size = static_cast<std::size_t>(width) * height;
+#ifdef ONI_ORDERED_MATERIALS
+    if (ordered) {
+        static_assert(sizeof(oni_sim::Cell) == 16 && offsetof(oni_sim::Cell, insulation) == 3);
+        static_assert(std::is_integral_v<decltype(Material::state)> || std::is_enum_v<decltype(Material::state)>);
+        static_assert(std::is_same_v<decltype(Material::gasSurfaceAreaMultiplier), float>);
+        static_assert(std::is_same_v<decltype(Material::liquidSurfaceAreaMultiplier), float>);
+        static_assert(std::is_same_v<decltype(Material::solidSurfaceAreaMultiplier), float>);
+        const auto& elements = input.files.at("elements");
+        std::vector<oni_flux::ContactMaterial> contacts(size);
+        std::vector<oni_flux::ConductionCell> grid(size);
+        const auto real = [](const unsigned char* p) {
+            float value;
+            std::memcpy(&value, p, sizeof(value));
+            return value;
+        };
+        for (std::size_t i = 0; i < size; ++i) {
+            const auto* cell = cells.data() + 14 + 16 * i;
+            auto& out = grid[i];
+            out.temperature = real(cell + 8);
+            const float mass = real(cell + 12);
+            require(mass >= 0 && out.temperature >= 0, "negative mass or temperature");
+            if (mass == 0) continue;
+            std::uint16_t index;
+            std::memcpy(&index, cell, sizeof(index));
+            const auto* record = elements.data() + 4 + sizeof(Material) * index;
+            const float cp = real(record + offsetof(Material, ONI_HEAT_MEMBER));
+            out.capacity = cp * mass;
+            require(std::isfinite(out.capacity) && cp >= 0, "invalid ordered capacity");
+            auto& m = contacts[i];
+            m.conductivity = real(record + offsetof(Material, ONI_CONDUCTIVITY_MEMBER));
+            m.phase = record[offsetof(Material, state)] & 3;
+            m.insulation = cell[3];
+            m.surface = {real(record + offsetof(Material, gasSurfaceAreaMultiplier)),
+                         real(record + offsetof(Material, liquidSurfaceAreaMultiplier)),
+                         real(record + offsetof(Material, solidSurfaceAreaMultiplier))};
+        }
+        oni_flux::prepare_contacts(width, grid, contacts);
+        std::cout << "model=ordered-full-grid input_check_sha256=" << hash
+                  << " abi_sha256=" << abi << " physics_steps_verified=0\n";
+        run_ordered(width, grid, limit, strict, false);
+        return;
+    }
+#endif
     Grid t(size), capacity(size);
     Grid k;
 #ifdef ONI_CONDUCTIVITY_MEMBER
@@ -297,12 +362,13 @@ void captured(const char* directory, std::string_view expected, const char* abi,
 
 int main(int argc, char** argv) {
     try {
-        const bool material = argc > 1 && std::string_view(argv[1]) == "--material-frame";
+        const bool ordered = argc > 1 && std::string_view(argv[1]) == "--ordered-frame";
+        const bool material = ordered || (argc > 1 && std::string_view(argv[1]) == "--material-frame");
         const bool frame = material || (argc > 1 && std::string_view(argv[1]) == "--first-frame");
         const int required = material ? 5 : (frame ? 4 : 1);
         if (argc < required || argc > required + 1)
             throw std::invalid_argument("usage: heat comparison [--first-frame DIR HASH | "
-                                        "--material-frame DIR HASH ABI_SHA256] [absolute_tolerance_K]");
+                                        "(--material-frame|--ordered-frame) DIR HASH ABI_SHA256] [absolute_tolerance_K]");
         const bool strict = argc == required;
         const double limit = strict ? 0 : tolerance(argv[argc - 1]);
 #ifdef ONI_TEST_CUDA
@@ -312,7 +378,7 @@ int main(int argc, char** argv) {
         std::cout << "backend=host-cell\n";
 #endif
         if (frame) {
-            captured(argv[2], argv[3], material ? argv[4] : nullptr, limit, strict);
+            captured(argv[2], argv[3], material ? argv[4] : nullptr, limit, strict, ordered);
             return 0;
         }
         synthetic(1, 1, 1, limit, strict);
