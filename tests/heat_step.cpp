@@ -26,9 +26,9 @@ void exact(const Grid& actual, const Grid& expected) {
     }
 }
 
-void reject(std::size_t width, Grid t, Grid c, double g, double dt) {
+void reject(std::size_t width, Grid t, Grid c, double g, double dt, Grid conductivity = {}) {
     try {
-        (void)heat_step(width, t, c, g, dt);
+        (void)heat_step(width, t, c, g, dt, conductivity);
     } catch (const std::invalid_argument&) {
         return;
     }
@@ -48,6 +48,16 @@ void run() {
     const Grid pair{340, 300};
     exact(heat_step(2, pair, Grid{2, 4}, 2, 0.25), {330, 305});
     exact(pair, {340, 300});
+    // Harmonic mean of 1 and 3 is 1.5. Each side exchanges exactly 15 J.
+    exact(heat_step(2, pair, Grid{2, 4}, 1, 0.25, Grid{1, 3}), {332.5, 303.75});
+    exact(heat_step(1, Grid{300, 340}, Grid{4, 2}, 1, 0.25, Grid{3, 1}), {303.75, 332.5});
+    exact(heat_step(2, pair, Grid{2, 4}, 1, 1, Grid{0, 3}), pair);
+    exact(heat_step(2, pair, Grid{2, 4}, 1, 1, Grid{2, 2}), {300, 320});
+    reject(2, pair, {2, 4}, 1, 1, {3, 3});
+    reject(2, pair, {2, 4}, 1, 1, {1});
+    reject(2, pair, {2, 4}, 1, 0, {-1, 0});
+    reject(2, pair, {2, 4}, 1, 1, {1, std::numeric_limits<double>::quiet_NaN()});
+    reject(3, {300, 340, 300}, {4, 2, 4}, 1, 1, {1, 3, 1});
     // The two-cell discrete temperature difference decays by 5/8 per step.
     Grid transient = pair;
     long double difference = 40;

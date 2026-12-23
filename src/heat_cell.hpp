@@ -10,25 +10,30 @@ namespace oni_flux::detail {
 __host__ __device__
 #endif
 inline double heat_cell(std::size_t i, std::size_t width, std::size_t size,
-                        const double* t, const double* capacity, double coupling) {
+                        const double* t, const double* capacity, double coupling,
+                        const double* conductivity = nullptr) {
     if (capacity[i] == 0 || coupling == 0) return t[i];
+    if (conductivity && conductivity[i] == 0) return t[i];
+    bool connected = false;
+    const auto exchange = [=, &connected](std::size_t j) {
+        if (capacity[j] == 0 || (conductivity && conductivity[j] == 0)) return 0.0;
+        connected = true;
+        double face = coupling;
+        if (conductivity) {
+            const double a = conductivity[i], b = conductivity[j];
+            const double low = a < b ? a : b;
+            const double high = a < b ? b : a;
+            face *= low / (0.5 + 0.5 * (low / high));
+        }
+        return (face / capacity[i]) * (t[j] - t[i]);
+    };
     const auto x = i % width;
     double delta = 0;
-    const bool left = x > 0 && capacity[i - 1] > 0;
-    const bool right = x + 1 < width && capacity[i + 1] > 0;
-    const bool up = i >= width && capacity[i - width] > 0;
-    const bool down = i < size - width && capacity[i + width] > 0;
-    if (!(left || right || up || down)) return t[i];
-    const double weight = coupling / capacity[i];
-    if (left)
-        delta += weight * (t[i - 1] - t[i]);
-    if (right)
-        delta += weight * (t[i + 1] - t[i]);
-    if (up)
-        delta += weight * (t[i - width] - t[i]);
-    if (down)
-        delta += weight * (t[i + width] - t[i]);
-    return t[i] + delta;
+    if (x > 0) delta += exchange(i - 1);
+    if (x + 1 < width) delta += exchange(i + 1);
+    if (i >= width) delta += exchange(i - width);
+    if (i < size - width) delta += exchange(i + width);
+    return connected ? t[i] + delta : t[i];
 }
 
 } // namespace oni_flux::detail

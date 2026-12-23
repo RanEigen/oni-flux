@@ -10,7 +10,8 @@ class CudaHeat {
 public:
     static bool available();
     CudaHeat(std::size_t width, std::span<const double> initial,
-             std::span<const double> capacity, double conductance, double seconds);
+             std::span<const double> capacity, double conductance, double seconds,
+             std::span<const double> conductivity = {});
     ~CudaHeat();
     CudaHeat(const CudaHeat&) = delete;
     CudaHeat& operator=(const CudaHeat&) = delete;
@@ -24,6 +25,7 @@ private:
     double* current_ = nullptr;
     double* next_ = nullptr;
     double* capacity_ = nullptr;
+    double* conductivity_ = nullptr;
 };
 
 } // namespace oni_flux

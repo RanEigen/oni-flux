@@ -24,6 +24,9 @@ int main(int argc, char** argv) {
         const float cp[] = {2, kind == "captured_heat" ? 8.0f : 0.0f};
         std::memcpy(elements.data() + 4 + 12, cp, 4);
         std::memcpy(elements.data() + 168 + 12, cp + 1, 4);
+        const float k[] = {1, 3};
+        std::memcpy(elements.data() + 4 + 16, k, 4);
+        std::memcpy(elements.data() + 168 + 16, k + 1, 4);
     }
     if (kind == "truncated_elements") elements.resize(4);
     std::vector<unsigned char> diseases(kind == "empty_diseases" ? 0 : 4);

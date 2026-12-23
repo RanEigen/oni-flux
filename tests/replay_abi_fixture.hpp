@@ -10,7 +10,7 @@ enum class SimMessageHash : std::int32_t {
     SimFrameManager_NewGameFrame = -775326397,
     PrepareGameData = 1078620451
 };
-struct Element { std::int32_t id; unsigned char pad[8]; float fixtureHeat; unsigned char opaque[148]; };
+struct Element { std::int32_t id; unsigned char pad[8]; float fixtureHeat, fixtureConductivity; unsigned char opaque[144]; };
 struct Cell {
     std::uint16_t elementIdx;
     unsigned char properties, insulation, strengthInfo, reserved[3];

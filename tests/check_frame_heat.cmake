@@ -36,9 +36,9 @@ foreach(case IN ITEMS captured_heat captured_bad_heat)
     execute_process(COMMAND "${MATERIAL}" --material-frame "${WORK}" "${hash}" "${abi}"
         RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE err)
     if(case STREQUAL "captured_heat")
-        # Capacities 4*2 and 2*8, so dt=1 and heat transfer=100.
-        if(NOT result STREQUAL "0" OR NOT out MATCHES "specific_heat_offset=12 conductance=1 model_dt=1 "
-           OR NOT out MATCHES "bit_equal=1 first_step_changed=2 max_change_K=12[.]5 max_error_K=0 max_relative_energy_drift=0")
+        # Capacities 4*2 and 2*8, harmonic factor 1.5, dt=1/3, transfer=50.
+        if(NOT result STREQUAL "0" OR NOT out MATCHES "specific_heat_offset=12 conductivity_offset=16 interface=harmonic "
+           OR NOT out MATCHES "bit_equal=1 first_step_changed=2 max_change_K=6[.]25 max_error_K=0 max_relative_energy_drift=0")
             message(FATAL_ERROR "Unexpected material heat result: ${out} ${err}")
         endif()
         execute_process(COMMAND "${MATERIAL}" --material-frame "${WORK}" "${hash}" "${wrong}"

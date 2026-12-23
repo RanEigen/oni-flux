@@ -18,10 +18,11 @@ void check(cudaError_t status, const char* operation) {
 }
 
 __global__ void exchange_heat(std::size_t width, std::size_t size, const double* current,
-                              const double* capacity, double coupling, double* next) {
+                              const double* capacity, double coupling, const double* conductivity,
+                              double* next) {
     const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < size) {
-        next[i] = detail::heat_cell(i, width, size, current, capacity, coupling);
+        next[i] = detail::heat_cell(i, width, size, current, capacity, coupling, conductivity);
     }
 }
 
@@ -36,10 +37,11 @@ bool CudaHeat::available() {
 }
 
 CudaHeat::CudaHeat(std::size_t width, std::span<const double> initial,
-                   std::span<const double> capacity, double conductance, double seconds)
+                   std::span<const double> capacity, double conductance, double seconds,
+                   std::span<const double> conductivity)
     : width_(width), size_(initial.size()), coupling_(conductance * seconds) {
     // Reuse the checked CPU step once at setup, outside the device loop.
-    (void)heat_step(width, initial, capacity, conductance, seconds);
+    (void)heat_step(width, initial, capacity, conductance, seconds, conductivity);
     if (size_ > 256ULL * 2147483647ULL) throw std::length_error("heat grid too large");
     const auto bytes = initial.size_bytes();
     try {
@@ -48,7 +50,13 @@ CudaHeat::CudaHeat(std::size_t width, std::span<const double> initial,
         check(cudaMalloc(&capacity_, bytes), "allocate capacity");
         check(cudaMemcpy(current_, initial.data(), bytes, cudaMemcpyHostToDevice), "upload temperature");
         check(cudaMemcpy(capacity_, capacity.data(), bytes, cudaMemcpyHostToDevice), "upload capacity");
+        if (!conductivity.empty()) {
+            check(cudaMalloc(&conductivity_, bytes), "allocate conductivity");
+            check(cudaMemcpy(conductivity_, conductivity.data(), bytes, cudaMemcpyHostToDevice),
+                  "upload conductivity");
+        }
     } catch (...) {
+        cudaFree(conductivity_);
         cudaFree(capacity_);
         cudaFree(next_);
         cudaFree(current_);
@@ -57,6 +65,7 @@ CudaHeat::CudaHeat(std::size_t width, std::span<const double> initial,
 }
 
 CudaHeat::~CudaHeat() {
+    cudaFree(conductivity_);
     cudaFree(capacity_);
     cudaFree(next_);
     cudaFree(current_);
@@ -65,7 +74,7 @@ CudaHeat::~CudaHeat() {
 void CudaHeat::advance() {
     constexpr unsigned threads = 256;
     const auto blocks = static_cast<unsigned>((size_ + threads - 1) / threads);
-    exchange_heat<<<blocks, threads>>>(width_, size_, current_, capacity_, coupling_, next_);
+    exchange_heat<<<blocks, threads>>>(width_, size_, current_, capacity_, coupling_, conductivity_, next_);
     check(cudaGetLastError(), "launch exchange_heat");
     std::swap(current_, next_);
 }
