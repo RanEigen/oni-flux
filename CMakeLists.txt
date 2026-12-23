@@ -66,7 +66,7 @@ if(BUILD_TESTING)
     target_include_directories(heat-step-test PRIVATE src)
     target_compile_features(heat-step-test PRIVATE cxx_std_23)
     set_target_properties(heat-step-test PROPERTIES CXX_EXTENSIONS OFF)
-    target_compile_options(heat-step-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(heat-step-test PRIVATE -Wall -Wextra -Wpedantic -Werror -ffp-contract=off)
     add_test(NAME heat-step COMMAND heat-step-test)
 
     add_executable(heat-cell-test src/heat_step.cpp src/frame_inputs.cpp tests/heat_compare.cpp)
@@ -74,7 +74,7 @@ if(BUILD_TESTING)
     target_include_directories(heat-cell-test PRIVATE src)
     target_compile_features(heat-cell-test PRIVATE cxx_std_23)
     set_target_properties(heat-cell-test PROPERTIES CXX_EXTENSIONS OFF)
-    target_compile_options(heat-cell-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(heat-cell-test PRIVATE -Wall -Wextra -Wpedantic -Werror -ffp-contract=off)
     if(ONI_SPECIFIC_HEAT_MEMBER)
         if(NOT ONI_SIM_ABI_HEADER)
             message(FATAL_ERROR "Material heat requires ONI_SIM_ABI_HEADER")
@@ -91,6 +91,7 @@ if(BUILD_TESTING)
         target_include_directories(heat-cuda-test PRIVATE src)
         target_compile_definitions(heat-cuda-test PRIVATE ONI_TEST_CUDA)
         target_compile_options(heat-cuda-test PRIVATE
+            $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>
             $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
         set_target_properties(heat-cuda-test PROPERTIES
             CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF

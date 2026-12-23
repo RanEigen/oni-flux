@@ -1,3 +1,4 @@
+#include "ordered_conduction.hpp"
 #include "heat_step.hpp"
 
 #include <algorithm>
@@ -43,7 +44,35 @@ long double energy(const Grid& t, const Grid& c) {
     return sum;
 }
 
+void ordered_contacts() {
+    using oni_flux::ConductionCell;
+    using oni_flux::ordered_conduction_cell;
+    ConductionCell pair[] = {{300, 1, 1000, 0}, {400, 2, 0, 0}};
+    const auto cold = ordered_conduction_cell(pair, 0, 2, 2);
+    const auto hot = ordered_conduction_cell(pair, 1, 2, 2);
+    check(cold == 325 && hot == 387.5f && cold + 2 * hot == 1100, "quarter limit or energy");
+    pair[1].temperature = std::nextafter(301.0f, 300.0f);
+    check(ordered_conduction_cell(pair, 0, 2, 2) == 300, "sub-kelvin contact");
+    pair[1].temperature = 301;
+    check(ordered_conduction_cell(pair, 0, 2, 2) == 300.25f, "one kelvin threshold");
+    pair[0].temperature = 0.5f;
+    pair[0].right = 0;
+    check(ordered_conduction_cell(pair, 0, 2, 2) == 1, "inactive edge clamp");
+    pair[1].capacity = 0;
+    check(ordered_conduction_cell(pair, 0, 2, 2) == 0.5f, "vacuum clamp");
+
+    // Lower contact clamps 0.5 to 1 before the left contact adds 24.875.
+    ConductionCell corner[] = {{}, {4, 1, 0, 0}, {100, 1, 100, 0}, {0.5f, 1, 0, 0}};
+    check(ordered_conduction_cell(corner, 3, 2, 4) == 25.875f, "incoming contact order");
+    ConductionCell cross[9]{};
+    for (auto& cell : cross) cell = {400, 1, 100, 100};
+    cross[4].temperature = 300;
+    check(ordered_conduction_cell(cross, 4, 3, 9) == 400, "snapshot accumulation");
+    check(ordered_conduction_cell(cross, 2, 3, 9) == 400, "region boundary");
+}
+
 void run() {
+    ordered_contacts();
     // A 20 J transfer cools the first cell by 10 K and warms the second by 5 K.
     const Grid pair{340, 300};
     exact(heat_step(2, pair, Grid{2, 4}, 2, 0.25), {330, 305});

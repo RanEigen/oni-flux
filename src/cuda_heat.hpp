@@ -1,4 +1,5 @@
 #pragma once
+#include "ordered_conduction.hpp"
 
 #include <cstddef>
 #include <span>
@@ -26,6 +27,22 @@ private:
     double* next_ = nullptr;
     double* capacity_ = nullptr;
     double* conductivity_ = nullptr;
+};
+
+// One region with precomputed contact coefficients, as in ordered_conduction.hpp.
+class CudaConduction {
+public:
+    CudaConduction(std::size_t width, std::span<const ConductionCell> initial);
+    ~CudaConduction();
+    CudaConduction(const CudaConduction&) = delete;
+    CudaConduction& operator=(const CudaConduction&) = delete;
+    void advance();
+    void download(std::span<ConductionCell> output) const;
+
+private:
+    std::size_t width_, size_;
+    ConductionCell* current_ = nullptr;
+    ConductionCell* next_ = nullptr;
 };
 
 } // namespace oni_flux

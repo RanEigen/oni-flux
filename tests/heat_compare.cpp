@@ -1,3 +1,4 @@
+#include "ordered_conduction.hpp"
 #ifdef ONI_HEAT_HEADER
 #include ONI_HEAT_HEADER
 #endif
@@ -103,6 +104,86 @@ void compare(std::size_t width, Grid t, const Grid& c, double dt, int steps, dou
     std::cout << width << 'x' << height << " steps=" << steps << " bit_equal=" << identical
               << " first_step_changed=" << changed << " max_change_K=" << max_change
               << " max_error_K=" << max_error << " max_relative_energy_drift=" << peak_drift << '\n';
+}
+
+// SHA-256 of little-endian float temperatures from the external sweep, not
+// from this gather. See docs/ordered-conduction.md for the reference boundary.
+void ordered_region(double limit, bool strict) {
+    using namespace oni_flux;
+    constexpr std::size_t width = 31, count = width * 17;
+    std::vector<ConductionCell> cells(count);
+    std::uint32_t seed = 20261223;
+    const auto draw = [&] { return seed = 1664525u * seed + 1013904223u; };
+    for (std::size_t i = 0; i < count; ++i) {
+        auto& cell = cells[i];
+        cell.temperature = 250 + (draw() % 10000) / 37.f;
+        cell.capacity = i % 17 == 5 ? 0.f : 1 + (draw() % 1000) / 31.f;
+        cell.right = i % 19 == 0 ? 0.f : (draw() % 1000) / 49.f;
+        cell.above = (draw() % 1000) / 11.f;
+    }
+    const auto total = [](const auto& grid) {
+        long double value = 0;
+        for (const auto& cell : grid) value += static_cast<long double>(cell.capacity) * cell.temperature;
+        return value;
+    };
+    const long double initial = total(cells);
+    long double peak = 0;
+    std::vector<float> next(count);
+#ifdef ONI_TEST_CUDA
+    {
+        ConductionCell corner[] = {{}, {4, 1, 0, 0}, {100, 1, 100, 0}, {0.5f, 1, 0, 0}};
+        CudaConduction order(2, corner);
+        order.advance();
+        order.download(corner);
+        if (corner[3].temperature != 25.875f)
+            throw std::runtime_error("ordered step=1 cell=(1,1) field=temperature contact order");
+    }
+    CudaConduction device(width, cells);
+    auto result = cells;
+    bool first = true;
+#else
+    (void)limit;
+    (void)strict;
+    const auto& result = cells;
+#endif
+    for (int step = 1; step <= 10000; ++step) {
+        for (std::size_t i = 0; i < count; ++i)
+            next[i] = ordered_conduction_cell(cells.data(), i, width, count);
+        for (std::size_t i = 0; i < count; ++i) cells[i].temperature = next[i];
+#ifdef ONI_TEST_CUDA
+        device.advance();
+        device.download(result);
+        for (std::size_t i = 0; i < count; ++i) {
+            const float actual = result[i].temperature;
+            const auto a = std::bit_cast<std::uint32_t>(next[i]);
+            const auto b = std::bit_cast<std::uint32_t>(actual);
+            const bool fail = !std::isfinite(actual) || actual < 0 ||
+                              (strict ? a != b : std::abs(double(actual) - next[i]) > limit);
+            if ((first && a != b) || fail) {
+                std::cout << "ordered step=" << step << " cell=(" << i % width << ',' << i / width
+                          << ") field=temperature cpu_bits=" << a << " candidate_bits=" << b << '\n';
+                first = false;
+            }
+            if (fail) throw std::runtime_error("ordered device temperature mismatch");
+        }
+#endif
+        peak = std::max(peak, std::abs(total(result) - initial) / initial);
+        if (peak > 1e-6L) throw std::runtime_error("ordered energy drift at step " + std::to_string(step));
+        const char* expected = nullptr;
+        switch (step) {
+        case 1: expected = "ad506ead26431e8dfdde8699465b454fc22c35af65c3ee83d11279e0104cc000"; break;
+        case 2: expected = "77d985eaa5207a90b525fd6837e1df4750c8a2c0cb9663aa707f523b9572fda8"; break;
+        case 10: expected = "ab1d17fb0b63867c371c2b2c5336c07e06afaaa46b34ed77c409ac50ec64905f"; break;
+        case 10000: expected = "57c35a34f032e6a9d6f2ea26d1541a3ca4898e0902fe1943c4a284de214970bb"; break;
+        }
+        if (expected) {
+            std::vector<unsigned char> bytes(count * sizeof(float));
+            std::memcpy(bytes.data(), next.data(), bytes.size());
+            if (oni::native::sha256(bytes) != expected)
+                throw std::runtime_error("external conduction mismatch at step " + std::to_string(step));
+        }
+    }
+    std::cout << "ordered_region steps=10000 external_checkpoints=4 peak_relative_drift=" << peak << '\n';
 }
 
 void synthetic(std::size_t width, std::size_t height, int steps, double limit, bool strict, bool heterogeneous = false) {
@@ -240,6 +321,7 @@ int main(int argc, char** argv) {
         synthetic(31, 17, 10000, limit, strict);
         std::cout << "interface=harmonic\n";
         synthetic(31, 17, 10000, limit, strict, true);
+        ordered_region(limit, strict);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

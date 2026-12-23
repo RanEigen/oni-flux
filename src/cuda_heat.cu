@@ -85,4 +85,49 @@ void CudaHeat::download(std::span<double> output) const {
           "download temperature");
 }
 
+
+namespace {
+__global__ void conduct_region(const ConductionCell* input, ConductionCell* output,
+                               std::size_t width, std::size_t size) {
+    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= size) return;
+    output[i] = input[i];
+    output[i].temperature = ordered_conduction_cell(input, i, width, size);
+}
+} // namespace
+
+CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell> initial)
+    : width_(width), size_(initial.size()) {
+    if (width == 0 || size_ == 0 || size_ % width || size_ > 256ULL * 2147483647ULL)
+        throw std::invalid_argument("invalid conduction grid dimensions");
+    try {
+        check(cudaMalloc(&current_, initial.size_bytes()), "allocate conduction input");
+        check(cudaMalloc(&next_, initial.size_bytes()), "allocate conduction output");
+        check(cudaMemcpy(current_, initial.data(), initial.size_bytes(), cudaMemcpyHostToDevice),
+              "upload conduction grid");
+    } catch (...) {
+        cudaFree(next_);
+        cudaFree(current_);
+        throw;
+    }
+}
+
+CudaConduction::~CudaConduction() {
+    cudaFree(next_);
+    cudaFree(current_);
+}
+
+void CudaConduction::advance() {
+    const auto blocks = static_cast<unsigned>((size_ + 255) / 256);
+    conduct_region<<<blocks, 256>>>(current_, next_, width_, size_);
+    check(cudaGetLastError(), "launch ordered conduction");
+    std::swap(current_, next_);
+}
+
+void CudaConduction::download(std::span<ConductionCell> output) const {
+    if (output.size() != size_) throw std::invalid_argument("conduction download size mismatch");
+    check(cudaMemcpy(output.data(), current_, output.size_bytes(), cudaMemcpyDeviceToHost),
+          "download conduction grid");
+}
+
 } // namespace oni_flux

@@ -73,6 +73,8 @@ nix develop path:. --no-update-lock-file --command ctest --test-dir build --outp
 
 对照程序额外运行 31×17 异质网格 10,000 步，包含零导热和零容量格。沿用下方逐位、绝对误差及能量阈值，检查 interface=harmonic 之后的输出。模型无外部源汇，质量固定，不模拟事件。
 
+另有[单区域有序导热对照](docs/ordered-conduction.md)，用固定外部参考的合成温度检查点验证 float 累加顺序。它接收预计算的界面热导，独立于上述双精度模型。
+
 ### CUDA 热交换对照（可选）
 
 在同一封闭网格模型上，CUDA C++20 每线程写一格，旧温度和容量只读，两个温度缓冲在显存中轮换。初始化时调用一次 CPU 子步检查输入，结果丢弃。advance 只在默认流发射 Kernel，download 回传并同步。对照程序每步下载检查，不计时。未启用 fast-math；CUDA 测试目标用 `--fmad=false` 禁止融合乘加，使运算舍入顺序与 CPU 参考相同。逐位结果仍以设备实测为准。
