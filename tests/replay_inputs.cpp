@@ -9,7 +9,7 @@ int main(int argc, char** argv) {
     if (argc != 3) return 2;
     const std::filesystem::path directory = argv[1];
     const std::string_view kind = argv[2];
-    const bool regional = kind == "captured_regions" || kind == "captured_reverse";
+    const bool regional = kind == "captured_two_steps" || kind == "captured_regions" || kind == "captured_reverse";
     std::vector<unsigned char> elements(168);
     std::uint32_t count = kind == "oversized_count" ? 65536 : 1;
     std::uint32_t vacuum = kind == "missing_vacuum" ? 0 : 758759285;
@@ -95,6 +95,10 @@ int main(int argc, char** argv) {
         const int left = kind == "captured_reverse" ? 28 : 0;
         const int right = 28 - left;
         frame[28 + 3] = 62;
+        if (kind == "captured_two_steps") {
+            const float elapsed = 0.4f; // Only the first record determines the frame clock.
+            std::memcpy(frame.data(), &elapsed, sizeof(elapsed));
+        }
         frame[left + 12] = 2;
         frame[left + 16] = 1;
         frame[right + 4] = 1;

@@ -1,3 +1,4 @@
+#include "substep_clock.hpp"
 #include "conduction_contacts.hpp"
 #include "ordered_conduction.hpp"
 #include "heat_step.hpp"
@@ -97,7 +98,36 @@ void ordered_contacts() {
     check(ordered_conduction_cell(cross, 2, 3, 9) == 400, "region boundary");
 }
 
+void frame_clock() {
+    oni_flux::SubstepClock clock;
+    const auto bits = [&] { return std::bit_cast<std::uint32_t>(clock.remainder()); };
+    check(clock.advance(0.4f, true) == 0 && bits() == 0, "startup skip");
+    check(clock.advance(0.3f) == 1 && bits() == 0x3dccccce, "first partial frame");
+    check(clock.advance(0.f) == 0 && clock.advance(-1.f) == 0 && bits() == 0x3dccccce,
+          "paused frame changed carry");
+    check(clock.advance(0.3f) == 2 && bits() == 0x33000000, "retained carry");
+    check(clock.advance(0.05f) == 1 && bits() == 0, "short frame must reset carry");
+    check(clock.advance(0.4f) == 2 && bits() == 0, "double step");
+    check(clock.advance(1.f) == 5 && bits() == 0, "five steps");
+    // Reference binary32 division rounds the quotient up to nine.
+    check(clock.advance(std::bit_cast<float>(0x3fe66666u)) == 9 && bits() == 0xb4000000,
+          "signed remainder rounded away");
+    for (float bad : {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(),
+                      std::numeric_limits<float>::max()}) {
+        bool rejected = false;
+        try {
+            (void)clock.advance(bad);
+        } catch (const std::invalid_argument&) {
+            rejected = !std::isfinite(bad);
+        } catch (const std::overflow_error&) {
+            rejected = std::isfinite(bad);
+        }
+        check(rejected && bits() == 0xb4000000, "invalid duration changed clock");
+    }
+}
+
 void run() {
+    frame_clock();
     ordered_contacts();
     material_faces();
     // A 20 J transfer cools the first cell by 10 K and warms the second by 5 K.

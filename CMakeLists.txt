@@ -125,6 +125,7 @@ if(BUILD_TESTING)
     add_executable(heat-material-fixture src/heat_step.cpp src/frame_inputs.cpp tests/heat_compare.cpp)
     target_include_directories(heat-material-fixture PRIVATE src)
     target_compile_features(heat-material-fixture PRIVATE cxx_std_23)
+    target_compile_options(heat-material-fixture PRIVATE -ffp-contract=off)
     target_link_libraries(heat-material-fixture PRIVATE OpenSSL::Crypto)
     enable_material_heat(heat-material-fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp" fixtureHeat fixtureConductivity)
     add_test(NAME heat-first-frame

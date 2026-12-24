@@ -1,3 +1,4 @@
+#include "substep_clock.hpp"
 #include "conduction_contacts.hpp"
 #include "ordered_conduction.hpp"
 #ifdef ONI_HEAT_HEADER
@@ -109,7 +110,7 @@ void compare(std::size_t width, Grid t, const Grid& c, double dt, int steps, dou
 
 void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells,
                  double limit, bool strict, bool regression,
-                 std::span<const oni_flux::ConductionRegion> regions = {}) {
+                 std::span<const oni_flux::ConductionRegion> regions = {}, std::uint32_t substeps = 1) {
     using namespace oni_flux;
     const auto count = cells.size();
     const auto total = [](const auto& grid) {
@@ -118,7 +119,8 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
         return value;
     };
     const long double initial = total(cells);
-    const int steps = regression ? 10000 : static_cast<int>(std::max<std::size_t>(1, regions.size()));
+    const auto per_step = std::max<std::size_t>(1, regions.size());
+    const std::size_t steps = regression ? 10000 : per_step * substeps;
     const auto original = regression || regions.empty() ? std::vector<ConductionCell>{} : cells;
     float max_change = 0;
     long double peak = 0;
@@ -140,7 +142,7 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
     (void)strict;
     const auto& result = cells;
 #endif
-    for (int step = 1; step <= steps; ++step) {
+    for (std::size_t step = 1; step <= steps; ++step) {
         const auto region = regions.empty() ? ConductionRegion{0, 0, width, count / width}
                                             : regions[(step - 1) % regions.size()];
         if (!region.valid(width, count / width)) throw std::invalid_argument("invalid conduction region");
@@ -164,7 +166,7 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
             const bool fail = !std::isfinite(actual) || actual < 0 ||
                               (strict ? a != b : std::abs(double(actual) - next[i]) > limit);
             if ((first && a != b) || fail) {
-                std::cout << "ordered step=" << (regression ? step : 1);
+                std::cout << "ordered step=" << (regression ? step : 1 + (step - 1) / per_step);
                 if (!regions.empty()) std::cout << " region=" << 1 + (step - 1) % regions.size();
                 std::cout << " cell=(" << i % width << ',' << i / width
                           << ") field=temperature cpu_bits=" << a << " candidate_bits=" << b << '\n';
@@ -176,7 +178,7 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
         if (!regression) {
             if (step != steps) continue;
             if (!regions.empty()) std::cout << "regions=" << regions.size() << ' ';
-            std::cout << "ordered_region steps=1 max_change_K=" << max_change
+            std::cout << "ordered_region steps=" << substeps << " max_change_K=" << max_change
                       << " energy_delta=" << total(result) - initial << '\n';
             return;
         }
@@ -334,8 +336,14 @@ void captured(const char* directory, std::string_view expected, const char* abi,
         }
         oni_flux::prepare_contacts(width, grid, contacts);
         std::vector<oni_flux::ConductionRegion> regions;
+        std::uint32_t substeps = 1;
         if (regional) {
             const auto& frame = input.files.at("frame");
+            // This isolated experiment models a running frame with zero initial carry.
+            oni_flux::SubstepClock clock;
+            substeps = clock.advance(real(frame.data()));
+            std::cout << "frame_mode=running carry_in=0 carry_out_bits="
+                      << std::bit_cast<std::uint32_t>(clock.remainder()) << '\n';
             // Bounds are nonnegative and ordered after read_frame_inputs.
             // Clip both endpoints so padding-only regions remain empty.
             for (std::size_t offset = 0; offset < frame.size(); offset += 28) {
@@ -348,7 +356,7 @@ void captured(const char* directory, std::string_view expected, const char* abi,
         std::cout << (regional ? "model=ordered-regions" : "model=ordered-full-grid")
                   << " input_check_sha256=" << hash
                   << " abi_sha256=" << abi << " physics_steps_verified=0\n";
-        run_ordered(width, grid, limit, strict, false, regions);
+        run_ordered(width, grid, limit, strict, false, regions, substeps);
         return;
     }
 #endif
