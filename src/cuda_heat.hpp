@@ -37,6 +37,7 @@ public:
     CudaConduction(const CudaConduction&) = delete;
     CudaConduction& operator=(const CudaConduction&) = delete;
     void advance();
+    void advance(ConductionRegion region);
     void download(std::span<ConductionCell> output) const;
 
 private:

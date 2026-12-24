@@ -88,11 +88,11 @@ void CudaHeat::download(std::span<double> output) const {
 
 namespace {
 __global__ void conduct_region(const ConductionCell* input, ConductionCell* output,
-                               std::size_t width, std::size_t size) {
+                               std::size_t width, std::size_t size, ConductionRegion region) {
     const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= size) return;
     output[i] = input[i];
-    output[i].temperature = ordered_conduction_cell(input, i, width, size);
+    output[i].temperature = ordered_conduction_cell(input, i, width, region);
 }
 } // namespace
 
@@ -118,8 +118,15 @@ CudaConduction::~CudaConduction() {
 }
 
 void CudaConduction::advance() {
+    advance({0, 0, width_, size_ / width_});
+}
+
+void CudaConduction::advance(ConductionRegion region) {
+    if (!region.valid(width_, size_ / width_)) throw std::invalid_argument("invalid conduction region");
+    if (region.x0 == region.x1 || region.y0 == region.y1) return;
+    // Copy unchanged cells too: the next rectangle can overlap this one.
     const auto blocks = static_cast<unsigned>((size_ + 255) / 256);
-    conduct_region<<<blocks, 256>>>(current_, next_, width_, size_);
+    conduct_region<<<blocks, 256>>>(current_, next_, width_, size_, region);
     check(cudaGetLastError(), "launch ordered conduction");
     std::swap(current_, next_);
 }

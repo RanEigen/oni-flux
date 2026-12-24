@@ -108,7 +108,8 @@ void compare(std::size_t width, Grid t, const Grid& c, double dt, int steps, dou
 }
 
 void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells,
-                 double limit, bool strict, bool regression) {
+                 double limit, bool strict, bool regression,
+                 std::span<const oni_flux::ConductionRegion> regions = {}) {
     using namespace oni_flux;
     const auto count = cells.size();
     const auto total = [](const auto& grid) {
@@ -117,7 +118,8 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
         return value;
     };
     const long double initial = total(cells);
-    const int steps = regression ? 10000 : 1;
+    const int steps = regression ? 10000 : static_cast<int>(std::max<std::size_t>(1, regions.size()));
+    const auto original = regression || regions.empty() ? std::vector<ConductionCell>{} : cells;
     float max_change = 0;
     long double peak = 0;
     std::vector<float> next(count);
@@ -139,15 +141,21 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
     const auto& result = cells;
 #endif
     for (int step = 1; step <= steps; ++step) {
+        const auto region = regions.empty() ? ConductionRegion{0, 0, width, count / width}
+                                            : regions[(step - 1) % regions.size()];
+        if (!region.valid(width, count / width)) throw std::invalid_argument("invalid conduction region");
         for (std::size_t i = 0; i < count; ++i)
-            next[i] = ordered_conduction_cell(cells.data(), i, width, count);
+            next[i] = ordered_conduction_cell(cells.data(), i, width, region);
         for (std::size_t i = 0; i < count; ++i) {
             if (!std::isfinite(next[i]) || next[i] < 0) throw std::runtime_error("invalid ordered temperature");
-            if (!regression) max_change = std::max(max_change, std::abs(next[i] - cells[i].temperature));
+            if (!regression && step == steps) {
+                const auto& start = regions.empty() ? cells : original;
+                max_change = std::max(max_change, std::abs(next[i] - start[i].temperature));
+            }
             cells[i].temperature = next[i];
         }
 #ifdef ONI_TEST_CUDA
-        device.advance();
+        device.advance(region);
         device.download(result);
         for (std::size_t i = 0; i < count; ++i) {
             const float actual = result[i].temperature;
@@ -156,7 +164,9 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
             const bool fail = !std::isfinite(actual) || actual < 0 ||
                               (strict ? a != b : std::abs(double(actual) - next[i]) > limit);
             if ((first && a != b) || fail) {
-                std::cout << "ordered step=" << step << " cell=(" << i % width << ',' << i / width
+                std::cout << "ordered step=" << (regression ? step : 1);
+                if (!regions.empty()) std::cout << " region=" << 1 + (step - 1) % regions.size();
+                std::cout << " cell=(" << i % width << ',' << i / width
                           << ") field=temperature cpu_bits=" << a << " candidate_bits=" << b << '\n';
                 first = false;
             }
@@ -164,6 +174,8 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
         }
 #endif
         if (!regression) {
+            if (step != steps) continue;
+            if (!regions.empty()) std::cout << "regions=" << regions.size() << ' ';
             std::cout << "ordered_region steps=1 max_change_K=" << max_change
                       << " energy_delta=" << total(result) - initial << '\n';
             return;
@@ -171,7 +183,14 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
         peak = std::max(peak, std::abs(total(result) - initial) / initial);
         if (peak > 1e-6L) throw std::runtime_error("ordered energy drift at step " + std::to_string(step));
         const char* expected = nullptr;
-        switch (step) {
+        if (!regions.empty()) {
+            switch (step) {
+            case 1: expected = "e881a1166fe5cf96717833aaade650b208e6e33c1a8745c66ec3f1187fc40202"; break;
+            case 2: expected = "39823e60e0cf10d2be1dfc557d098c03875c39d46af8fcfe5ea013a4ad61787f"; break;
+            case 10: expected = "fe0332cd40347e9c31bb28f4ed93c452d8606ac6a1c4683cb2b659d0ddfb1dfe"; break;
+            case 10000: expected = "c5f02d486738f71a19be2f6356c9d9e44afaf352b0905766736415f269bb273d"; break;
+            }
+        } else switch (step) {
         case 1: expected = "ad506ead26431e8dfdde8699465b454fc22c35af65c3ee83d11279e0104cc000"; break;
         case 2: expected = "77d985eaa5207a90b525fd6837e1df4750c8a2c0cb9663aa707f523b9572fda8"; break;
         case 10: expected = "ab1d17fb0b63867c371c2b2c5336c07e06afaaa46b34ed77c409ac50ec64905f"; break;
@@ -202,7 +221,13 @@ void ordered_region(double limit, bool strict) {
         cell.right = i % 19 == 0 ? 0.f : (draw() % 1000) / 49.f;
         cell.above = (draw() % 1000) / 11.f;
     }
+    auto regional = cells;
     run_ordered(width, cells, limit, strict, true);
+    constexpr ConductionRegion schedule[] = {
+        {1, 0, 21, 12}, {10, 3, 31, 17}, {0, 4, 17, 16}, {3, 2, 4, 3}
+    };
+    std::cout << "region_cycle=4 ";
+    run_ordered(width, regional, limit, strict, true, schedule);
 }
 
 void synthetic(std::size_t width, std::size_t height, int steps, double limit, bool strict, bool heterogeneous = false) {
@@ -249,7 +274,8 @@ void read_material(const oni::native::FrameInputs& input, const unsigned char* c
 }
 #endif
 
-void captured(const char* directory, std::string_view expected, const char* abi, double limit, bool strict, bool ordered) {
+void captured(const char* directory, std::string_view expected, const char* abi,
+              double limit, bool strict, bool ordered, bool regional) {
     using namespace oni::native;
     if (abi) {
 #ifdef ONI_HEAT_HEADER
@@ -261,7 +287,8 @@ void captured(const char* directory, std::string_view expected, const char* abi,
 #ifndef ONI_ORDERED_MATERIALS
     if (ordered) throw std::invalid_argument("ordered materials not configured");
 #endif
-    const auto input = read_frame_inputs(directory, true);
+    const auto input = read_frame_inputs(directory, true,
+        regional ? FrameScope::conduction_regions : FrameScope::single);
     const auto hash = sha256({input.report.begin(), input.report.end()});
     require(hash == expected, "input check SHA-256 mismatch");
     const auto& cells = input.files.at("cells");
@@ -306,9 +333,22 @@ void captured(const char* directory, std::string_view expected, const char* abi,
                          real(record + offsetof(Material, solidSurfaceAreaMultiplier))};
         }
         oni_flux::prepare_contacts(width, grid, contacts);
-        std::cout << "model=ordered-full-grid input_check_sha256=" << hash
+        std::vector<oni_flux::ConductionRegion> regions;
+        if (regional) {
+            const auto& frame = input.files.at("frame");
+            // Bounds are nonnegative and ordered after read_frame_inputs.
+            // Clip both endpoints so padding-only regions remain empty.
+            for (std::size_t offset = 0; offset < frame.size(); offset += 28) {
+                std::uint32_t xy[4];
+                std::memcpy(xy, frame.data() + offset + 4, sizeof(xy));
+                regions.push_back({std::min(xy[0], width), std::min(xy[1], height),
+                                   std::min(xy[2], width), std::min(xy[3], height)});
+            }
+        }
+        std::cout << (regional ? "model=ordered-regions" : "model=ordered-full-grid")
+                  << " input_check_sha256=" << hash
                   << " abi_sha256=" << abi << " physics_steps_verified=0\n";
-        run_ordered(width, grid, limit, strict, false);
+        run_ordered(width, grid, limit, strict, false, regions);
         return;
     }
 #endif
@@ -362,13 +402,14 @@ void captured(const char* directory, std::string_view expected, const char* abi,
 
 int main(int argc, char** argv) {
     try {
-        const bool ordered = argc > 1 && std::string_view(argv[1]) == "--ordered-frame";
+        const bool regional = argc > 1 && std::string_view(argv[1]) == "--region-frame";
+        const bool ordered = regional || (argc > 1 && std::string_view(argv[1]) == "--ordered-frame");
         const bool material = ordered || (argc > 1 && std::string_view(argv[1]) == "--material-frame");
         const bool frame = material || (argc > 1 && std::string_view(argv[1]) == "--first-frame");
         const int required = material ? 5 : (frame ? 4 : 1);
         if (argc < required || argc > required + 1)
             throw std::invalid_argument("usage: heat comparison [--first-frame DIR HASH | "
-                                        "(--material-frame|--ordered-frame) DIR HASH ABI_SHA256] [absolute_tolerance_K]");
+                                        "(--material-frame|--ordered-frame|--region-frame) DIR HASH ABI_SHA256] [absolute_tolerance_K]");
         const bool strict = argc == required;
         const double limit = strict ? 0 : tolerance(argv[argc - 1]);
 #ifdef ONI_TEST_CUDA
@@ -378,7 +419,7 @@ int main(int argc, char** argv) {
         std::cout << "backend=host-cell\n";
 #endif
         if (frame) {
-            captured(argv[2], argv[3], material ? argv[4] : nullptr, limit, strict, ordered);
+            captured(argv[2], argv[3], material ? argv[4] : nullptr, limit, strict, ordered, regional);
             return 0;
         }
         synthetic(1, 1, 1, limit, strict);
