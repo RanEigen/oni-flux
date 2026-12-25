@@ -1,3 +1,4 @@
+#include "phase_step.hpp"
 #include "transition_probe.hpp"
 #include "substep_clock.hpp"
 #include "conduction_contacts.hpp"
@@ -143,7 +144,75 @@ void transition_boundaries() {
     check(at(warmer) == TransitionChoice{} && at(colder) == TransitionChoice{}, "invalid targets");
 }
 
+void local_phase_changes() {
+    using namespace oni_flux;
+    constexpr auto absent = 0xffff;
+    PhaseMaterial table[] = {
+        {2, {1, {1, 1, 1}, 3, 255}, 0, 300, absent, 1, false, true},
+        {4, {4, {1, 1, 1}, 2, 255}, 300, 0, 0, absent, true, false}
+    };
+    PhaseCell cells[] = {{1, 0, 255, false}, {1, 0, 255, false}, {2, 1, 255, false}};
+    ConductionCell grid[] = {{400, 2, 1, 0}, {300, 2, 2, 0}, {290, 8, 0, 0}};
+    // One hot neighbour pushes the middle cell over its heating threshold.
+    const auto left = ordered_conduction_cell(grid, 0, 3, ConductionRegion{0, 0, 2, 1});
+    grid[1].temperature = ordered_conduction_cell(grid, 1, 3, ConductionRegion{0, 0, 2, 1});
+    grid[0].temperature = left;
+    check(left == 390 && grid[1].temperature == 310, "pre-transition conduction");
+    const auto energy = [&] {
+        long double sum = 0;
+        for (auto c : grid) sum += static_cast<long double>(c.capacity) * c.temperature;
+        return sum;
+    };
+    const auto before = energy();
+    table[1].local_cooling = false;
+    bool stopped = false;
+    try {
+        (void)phase_step(3, {1, 0, 3, 1}, table, cells, grid);
+    } catch (const std::domain_error&) {
+        stopped = true;
+    }
+    check(stopped && cells[1].element == 0 && grid[1].temperature == 310 && energy() == before,
+          "partial commit on unsupported event");
+    table[1].local_cooling = true;
+    const auto balance = phase_step(3, {1, 0, 3, 1}, table, cells, grid);
+    check(balance.changed == 2 && cells[0].element == 0 && cells[1].element == 1 &&
+          cells[2].element == 0, "regional material update");
+    check(grid[1].temperature == 308.5f && grid[2].temperature == 291.5f &&
+          grid[1].capacity == 4 && grid[2].capacity == 4, "phase temperatures and capacities");
+    check(cells[0].mass == 1 && cells[1].mass == 1 && cells[2].mass == 2, "phase mass");
+    check(grid[0].right == 2 && grid[1].right == 2, "stale boundary contact");
+    check(balance.capacity_delta_energy == -540 && balance.temperature_delta_energy == 0 &&
+          energy() - before == -540, "phase energy accounting");
+    check(std::abs(ordered_conduction_cell(grid, 1, 3, 3) - 314.95f) < 0.00004f, "next conduction after phase change");
+    // Isolate the heating branch so its nonzero temperature term cannot cancel.
+    PhaseCell solo[] = {{1, 0, 255, true}};
+    ConductionCell isolated[] = {{310, 2, 0, 0}};
+    bool notified = false;
+    try {
+        (void)phase_step(1, {0, 0, 1, 1}, table, solo, isolated);
+    } catch (const std::domain_error&) {
+        notified = true;
+    }
+    check(notified && solo[0].element == 0 && isolated[0].temperature == 310, "melt notification");
+    solo[0].notify_melt = false;
+    table[1].contact.conductivity = -1;
+    bool rejected = false;
+    try {
+        (void)phase_step(1, {0, 0, 1, 1}, table, solo, isolated);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    check(rejected && solo[0].element == 0 && isolated[0].capacity == 2 &&
+          isolated[0].temperature == 310, "partial commit on invalid contact");
+    table[1].contact.conductivity = 4;
+    const auto single = phase_step(1, {0, 0, 1, 1}, table, solo, isolated);
+    check(single.changed == 1 && single.capacity_delta_energy == 620 &&
+          single.temperature_delta_energy == -6 && isolated[0].temperature == 308.5f,
+          "uncancelled energy terms");
+}
+
 void run() {
+    local_phase_changes();
     transition_boundaries();
     frame_clock();
     ordered_contacts();
