@@ -1,3 +1,4 @@
+#include "transition_probe.hpp"
 #include "substep_clock.hpp"
 #include "conduction_contacts.hpp"
 #include "ordered_conduction.hpp"
@@ -108,9 +109,15 @@ void compare(std::size_t width, Grid t, const Grid& c, double dt, int steps, dou
               << " max_error_K=" << max_error << " max_relative_energy_drift=" << peak_drift << '\n';
 }
 
+struct TransitionProbe {
+    std::vector<oni_flux::TransitionRule> rules;
+    std::uint32_t element_count = 0;
+};
+
 void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells,
                  double limit, bool strict, bool regression,
-                 std::span<const oni_flux::ConductionRegion> regions = {}, std::uint32_t substeps = 1) {
+                 std::span<const oni_flux::ConductionRegion> regions = {}, std::uint32_t substeps = 1,
+                 const TransitionProbe& probe = {}) {
     using namespace oni_flux;
     const auto count = cells.size();
     const auto total = [](const auto& grid) {
@@ -122,6 +129,7 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
     const auto per_step = std::max<std::size_t>(1, regions.size());
     const std::size_t steps = regression ? 10000 : per_step * substeps;
     const auto original = regression || regions.empty() ? std::vector<ConductionCell>{} : cells;
+    std::size_t candidates = 0;
     float max_change = 0;
     long double peak = 0;
     std::vector<float> next(count);
@@ -159,6 +167,37 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
 #ifdef ONI_TEST_CUDA
         device.advance(region);
         device.download(result);
+#endif
+        if (!probe.rules.empty()) {
+            for (auto y = region.y0; y < region.y1; ++y) {
+                for (auto x = region.x0; x < region.x1; ++x) {
+                    const auto i = y * width + x;
+                    const auto choice = transition_choice(probe.rules[i], next[i], probe.element_count);
+                    const float actual = result[i].temperature;
+                    if (!std::isfinite(actual) || actual < 0) continue; // Numeric check below.
+                    const auto other = transition_choice(probe.rules[i], actual, probe.element_count);
+                    const bool mismatch = choice != other;
+                    const bool candidate = choice.branch != Transition::none;
+                    if (mismatch || (candidate && candidates == 0)) {
+                        std::cout << (mismatch ? "transition_mismatch" : "first_candidate")
+                                  << " step=" << 1 + (step - 1) / per_step
+                                  << " region=" << 1 + (step - 1) % per_step
+                                  << " cell=(" << x << ',' << y << ") field=transition"
+                                  << " branch=" << static_cast<int>(choice.branch)
+                                  << " target=" << choice.target << " temperature_bits="
+                                  << std::bit_cast<std::uint32_t>(next[i]) << '\n';
+                    }
+                    if (mismatch) {
+                        std::cout << "device_branch=" << static_cast<int>(other.branch)
+                                  << " device_target=" << other.target << " device_temperature_bits="
+                                  << std::bit_cast<std::uint32_t>(actual) << '\n';
+                        throw std::runtime_error("discrete transition divergence");
+                    }
+                    candidates += candidate;
+                }
+            }
+        }
+#ifdef ONI_TEST_CUDA
         for (std::size_t i = 0; i < count; ++i) {
             const float actual = result[i].temperature;
             const auto a = std::bit_cast<std::uint32_t>(next[i]);
@@ -177,6 +216,8 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
 #endif
         if (!regression) {
             if (step != steps) continue;
+            if (!probe.rules.empty())
+                std::cout << "transition_candidates=" << candidates << " transitions_applied=0\n";
             if (!regions.empty()) std::cout << "regions=" << regions.size() << ' ';
             std::cout << "ordered_region steps=" << substeps << " max_change_K=" << max_change
                       << " energy_delta=" << total(result) - initial << '\n';
@@ -306,6 +347,15 @@ void captured(const char* directory, std::string_view expected, const char* abi,
         static_assert(std::is_same_v<decltype(Material::liquidSurfaceAreaMultiplier), float>);
         static_assert(std::is_same_v<decltype(Material::solidSurfaceAreaMultiplier), float>);
         const auto& elements = input.files.at("elements");
+        TransitionProbe probe;
+#ifdef ONI_TRANSITION_PROBE
+        static_assert(std::is_same_v<decltype(Material::lowTemp), float>);
+        static_assert(std::is_same_v<decltype(Material::highTemp), float>);
+        static_assert(std::is_same_v<decltype(Material::lowTempTransitionIdx), std::uint16_t>);
+        static_assert(std::is_same_v<decltype(Material::highTempTransitionIdx), std::uint16_t>);
+        std::memcpy(&probe.element_count, elements.data(), sizeof(probe.element_count));
+        probe.rules.resize(size);
+#endif
         std::vector<oni_flux::ContactMaterial> contacts(size);
         std::vector<oni_flux::ConductionCell> grid(size);
         const auto real = [](const unsigned char* p) {
@@ -323,6 +373,16 @@ void captured(const char* directory, std::string_view expected, const char* abi,
             std::uint16_t index;
             std::memcpy(&index, cell, sizeof(index));
             const auto* record = elements.data() + 4 + sizeof(Material) * index;
+#ifdef ONI_TRANSITION_PROBE
+            auto& rule = probe.rules[i];
+            rule.occupied = true;
+            rule.low = real(record + offsetof(Material, lowTemp));
+            rule.high = real(record + offsetof(Material, highTemp));
+            std::memcpy(&rule.lower, record + offsetof(Material, lowTempTransitionIdx), 2);
+            std::memcpy(&rule.higher, record + offsetof(Material, highTempTransitionIdx), 2);
+            require((rule.lower == 0xffff || std::isfinite(rule.low)) &&
+                    (rule.higher == 0xffff || std::isfinite(rule.high)), "nonfinite transition threshold");
+#endif
             const float cp = real(record + offsetof(Material, ONI_HEAT_MEMBER));
             out.capacity = cp * mass;
             require(std::isfinite(out.capacity) && cp >= 0, "invalid ordered capacity");
@@ -356,7 +416,7 @@ void captured(const char* directory, std::string_view expected, const char* abi,
         std::cout << (regional ? "model=ordered-regions" : "model=ordered-full-grid")
                   << " input_check_sha256=" << hash
                   << " abi_sha256=" << abi << " physics_steps_verified=0\n";
-        run_ordered(width, grid, limit, strict, false, regions, substeps);
+        run_ordered(width, grid, limit, strict, false, regions, substeps, probe);
         return;
     }
 #endif

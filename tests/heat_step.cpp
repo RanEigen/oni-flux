@@ -1,3 +1,4 @@
+#include "transition_probe.hpp"
 #include "substep_clock.hpp"
 #include "conduction_contacts.hpp"
 #include "ordered_conduction.hpp"
@@ -126,7 +127,24 @@ void frame_clock() {
     }
 }
 
+void transition_boundaries() {
+    using namespace oni_flux;
+    TransitionRule rule{270, 370, 1, 2, true};
+    const auto at = [&](float t) { return transition_choice(rule, t, 3); };
+    const float warmer = std::nextafter(373.f, 374.f);
+    const float colder = std::nextafter(267.f, 266.f);
+    check(at(373.f) == TransitionChoice{} && at(267.f) == TransitionChoice{}, "strict phase bounds");
+    check(at(warmer) == TransitionChoice{Transition::heating, 2}, "heating target");
+    check(at(colder) == TransitionChoice{Transition::cooling, 1}, "cooling target");
+    check(warmer - 373.f < 0.001f && at(warmer) != at(373.f), "tolerance masks phase divergence");
+    rule.occupied = false;
+    check(at(warmer) == TransitionChoice{}, "massless transition");
+    rule = {270, 370, 0xffff, 3, true};
+    check(at(warmer) == TransitionChoice{} && at(colder) == TransitionChoice{}, "invalid targets");
+}
+
 void run() {
+    transition_boundaries();
     frame_clock();
     ordered_contacts();
     material_faces();

@@ -33,6 +33,11 @@ int main(int argc, char** argv) {
         std::memcpy(elements.data() + 168 + 20, solid, 12);
         elements[4 + 32] = 0x81;
         elements[168 + 32] = 3;
+        const float high = 298.f; // First cell crosses 301 K during conduction.
+        std::memcpy(elements.data() + 4 + 40, &high, 4);
+        const std::uint16_t targets[] = {0xffff, 1, 0xffff, 0xffff};
+        std::memcpy(elements.data() + 4 + 44, targets, 4);
+        std::memcpy(elements.data() + 168 + 44, targets + 2, 4);
     }
     if (kind == "truncated_elements") elements.resize(4);
     std::vector<unsigned char> diseases(kind == "empty_diseases" ? 0 : 4);

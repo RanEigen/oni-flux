@@ -15,7 +15,10 @@ struct Element {
     unsigned char pad[8];
     float fixtureHeat, fixtureConductivity;
     float gasSurfaceAreaMultiplier, liquidSurfaceAreaMultiplier, solidSurfaceAreaMultiplier;
-    std::uint8_t state, opaque[131];
+    std::uint8_t state, reserved[3];
+    float lowTemp, highTemp;
+    std::uint16_t lowTempTransitionIdx, highTempTransitionIdx;
+    unsigned char opaque[116];
 };
 struct Cell {
     std::uint16_t elementIdx;
