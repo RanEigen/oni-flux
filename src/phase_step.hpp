@@ -3,6 +3,7 @@
 #include "conduction_contacts.hpp"
 #include "transition_probe.hpp"
 
+#include <algorithm>
 #include <span>
 #include <string>
 #include <vector>
@@ -26,10 +27,18 @@ struct PhaseCell {
     bool notify_melt;
 };
 
+struct PhaseChange {
+    std::size_t cell;
+    Transition branch;
+    std::uint16_t target;
+    bool operator==(const PhaseChange&) const = default;
+};
+
 struct PhaseBalance {
     std::size_t changed = 0;
     long double capacity_delta_energy = 0;
     long double temperature_delta_energy = 0;
+    std::vector<PhaseChange> changes;
 };
 
 // Apply at most one transition per cell, immediately after a conduction pass.
@@ -80,6 +89,7 @@ inline PhaseBalance phase_step(std::size_t width, ConductionRegion region,
                                        * old.temperature;
         balance.temperature_delta_energy += static_cast<long double>(target.capacity)
                                           * (static_cast<long double>(target.temperature) - old.temperature);
+        balance.changes.push_back({i, choice.branch, choice.target});
         ++balance.changed;
     }
     if (balance.changed == 0) return balance;
@@ -93,6 +103,44 @@ inline PhaseBalance phase_step(std::size_t width, ConductionRegion region,
         state[i].element = elements[i];
         heat[i] = next[i];
     }
+    return balance;
+}
+
+// One scheduled region. Use the committed output for the next region, even
+// when rectangles overlap. A failed phase pass must not double-apply heat on retry.
+inline PhaseBalance advance_phase_region(std::size_t width, ConductionRegion region,
+                                         std::span<const PhaseMaterial> table,
+                                         std::span<PhaseCell> state,
+                                         std::span<ConductionCell> heat) {
+    if (!width || state.empty() || state.size() != heat.size() || state.size() % width ||
+        !region.valid(width, state.size() / width))
+        throw std::invalid_argument("invalid coupled grid");
+
+    std::vector<ConductionCell> snapshot(heat.size());
+    std::vector<ContactMaterial> contacts(heat.size());
+    for (std::size_t i = 0; i < state.size(); ++i) {
+        const auto& cell = state[i];
+        if (cell.element >= table.size() || !std::isfinite(cell.mass) || cell.mass < 0 ||
+            !std::isfinite(heat[i].temperature) || heat[i].temperature < 0)
+            throw std::invalid_argument("invalid coupled cell");
+        const auto& material = table[cell.element];
+        const float capacity = cell.mass * material.specific_heat;
+        if (!std::isfinite(capacity) || material.specific_heat < 0)
+            throw std::invalid_argument("invalid coupled capacity");
+        snapshot[i] = {heat[i].temperature, capacity, 0, 0};
+        contacts[i] = material.contact;
+        contacts[i].insulation = cell.insulation;
+    }
+    prepare_contacts(width, snapshot, contacts);
+    auto next = snapshot;
+    for (auto y = region.y0; y < region.y1; ++y) {
+        for (auto x = region.x0; x < region.x1; ++x) {
+            const auto i = y * width + x;
+            next[i].temperature = ordered_conduction_cell(snapshot.data(), i, width, region);
+        }
+    }
+    auto balance = phase_step(width, region, table, state, next);
+    std::copy(next.begin(), next.end(), heat.begin());
     return balance;
 }
 

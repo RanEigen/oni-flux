@@ -211,7 +211,79 @@ void local_phase_changes() {
           "uncancelled energy terms");
 }
 
+void coupled_regions() {
+    using namespace oni_flux;
+    constexpr auto absent = 0xffff;
+    const PhaseMaterial table[] = {
+        {2, {1, {1, 1, 1}, 3, 255}, 0, 300, absent, 1, false, true},
+        {4, {4, {1, 1, 1}, 2, 255}, 300, 0, 0, absent, true, false}
+    };
+    PhaseCell cells[] = {{1, 0, 255, false}, {1, 0, 255, true}, {2, 1, 255, false}};
+    ConductionCell heat[] = {{400, 0, 0, 0}, {300, 0, 0, 0}, {290, 0, 0, 0}};
+    const ConductionRegion first{0, 0, 2, 1}, second{1, 0, 3, 1};
+    bool stopped = false;
+    try {
+        (void)advance_phase_region(3, first, table, cells, heat);
+    } catch (const std::domain_error&) {
+        stopped = true;
+    }
+    check(stopped && heat[0].temperature == 400 && heat[1].temperature == 300 &&
+          cells[0].element == 0, "coupled retry would repeat conduction");
+    cells[1].notify_melt = false;
+    const auto a = advance_phase_region(3, first, table, cells, heat);
+    check(a.changes == std::vector<PhaseChange>{{0, Transition::heating, 1},
+                                                {1, Transition::heating, 1}},
+          "first region change order");
+    check(heat[0].temperature == 388.5f && heat[1].temperature == 308.5f &&
+          heat[1].right == 4 && heat[2].temperature == 290, "first region commit");
+    const auto b = advance_phase_region(3, second, table, cells, heat);
+    check(b.changes == std::vector<PhaseChange>{{2, Transition::cooling, 0}},
+          "second region change order");
+    check(heat[0].temperature == 388.5f && heat[1].temperature == 304.8f &&
+          heat[2].temperature == 293.35f && heat[1].right == 2,
+          "overlap must consume new capacity and contact");
+
+    // A single float increment can cause an event even inside a 0.001 K tolerance.
+    PhaseCell edge[] = {{1, 0, 255, false}};
+    ConductionCell isolated[] = {{303, 0, 0, 0}};
+    const ConductionRegion one{0, 0, 1, 1};
+    check(advance_phase_region(1, one, table, edge, isolated).changes.empty(), "threshold tie");
+    isolated[0].temperature = std::nextafter(303.f, 304.f);
+    check(advance_phase_region(1, one, table, edge, isolated).changes ==
+          std::vector<PhaseChange>{{0, Transition::heating, 1}}, "threshold branch");
+
+    // Fixed external reference run in docs/ordered-conduction.md.
+    std::vector<PhaseCell> state;
+    std::vector<ConductionCell> grid;
+    long double initial = 0, phase_delta = 0, peak = 0;
+    for (unsigned i = 0; i < 31 * 17; ++i) {
+        const auto element = static_cast<std::uint16_t>(i % 2);
+        const float mass = (i % 13) * 0.25f, temperature = 240 + (i * 71 % 1200) / 10.f;
+        state.push_back({mass, element, 255, false});
+        grid.push_back({temperature, 0, 0, 0});
+        initial += static_cast<long double>(mass) * table[element].specific_heat * temperature;
+    }
+    constexpr ConductionRegion regions[] = {
+        {1, 0, 21, 12}, {10, 3, 31, 17}, {0, 4, 17, 16}, {3, 2, 4, 3}
+    };
+    std::size_t changes = 0;
+    for (unsigned pass = 0; pass < 10000; ++pass) {
+        const auto result = advance_phase_region(31, regions[pass % 4], table, state, grid);
+        changes += result.changes.size();
+        phase_delta += result.capacity_delta_energy + result.temperature_delta_energy;
+        long double total = 0;
+        for (const auto& c : grid) total += static_cast<long double>(c.capacity) * c.temperature;
+        const auto residual = std::abs(total - initial - phase_delta) / initial;
+        if (!(residual <= 1e-7L))
+            throw std::runtime_error("coupled energy residual at pass " + std::to_string(pass + 1));
+        peak = std::max(peak, residual);
+    }
+    check(changes == 434, "coupled change count");
+    std::cout << "coupled_passes=10000 changes=" << changes << " peak_relative_residual=" << peak << '\n';
+}
+
 void run() {
+    coupled_regions();
     local_phase_changes();
     transition_boundaries();
     frame_clock();
