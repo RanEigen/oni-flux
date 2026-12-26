@@ -36,15 +36,19 @@ private:
 class CudaConduction {
 public:
     CudaConduction(std::size_t width, std::span<const ConductionCell> initial,
-                   std::span<const TransitionRule> rules = {}, std::uint32_t elements = 0);
+                   std::span<const TransitionRule> rules = {}, std::uint32_t elements = 0,
+                   std::span<const ResidentMaterial> materials = {},
+                   std::span<const float> specific_heat = {});
     std::vector<TransitionHit> scan(ConductionRegion region);
     ~CudaConduction();
     CudaConduction(const CudaConduction&) = delete;
     CudaConduction& operator=(const CudaConduction&) = delete;
     void advance();
     void advance(ConductionRegion region);
-    void apply(std::span<const ConductionPatch> patches);
+    // Commit only after the host has checked all hits and prepared the contact updates.
+    void commit_local_hits(std::span<const ConductionPatch> patches);
     void download(std::span<ConductionCell> output) const;
+    void download_materials(std::span<ResidentMaterial> output) const;
 
 private:
     std::size_t width_, size_;
@@ -56,6 +60,9 @@ private:
     TransitionHit* hits_ = nullptr;
     unsigned* count_ = nullptr;
     std::uint32_t elements_;
+    ResidentMaterial* materials_ = nullptr;
+    float* specific_heat_ = nullptr;
+    unsigned pending_ = 0;
 };
 
 } // namespace oni_flux

@@ -291,7 +291,7 @@ void transition_scan(double limit, bool strict) {
 void coupled_candidate(double limit, bool strict) {
     using namespace oni_flux;
     const auto rejects = [](std::size_t first, std::size_t second) {
-        const ConductionPatch invalid[] = {{first, {}, {}}, {second, {}, {}}};
+        const ConductionPatch invalid[] = {{first, 0, 0, {}}, {second, 0, 0, {}}};
         try {
             validate_patches(invalid, 2);
         } catch (const std::invalid_argument&) {
@@ -319,6 +319,9 @@ void coupled_candidate(double limit, bool strict) {
     advance_phase_region(width, {}, table, state, cpu);
     auto candidate = cpu;
     auto materials = state;
+    std::vector<ResidentMaterial> resident;
+    for (auto cell : state) resident.push_back({cell.mass, cell.element});
+    const float specific_heat[] = {table[0].specific_heat, table[1].specific_heat};
     const auto make_rule = [&](PhaseCell cell) {
         const auto& m = table[cell.element];
         return TransitionRule{m.low, m.high, m.lower, m.higher, cell.mass > 0};
@@ -332,7 +335,7 @@ void coupled_candidate(double limit, bool strict) {
     if (test.size() != 1 || test.front().index != 1 || test.front().rule.low != updated[1].low)
         throw std::runtime_error("missing rule-only patch");
 #ifdef ONI_TEST_CUDA
-    CudaConduction device(width, candidate, rules, std::size(table));
+    CudaConduction device(width, candidate, rules, std::size(table), resident, specific_heat);
 #endif
     std::size_t events = 0, records = 0, uploads = 0;
     bool first_bits = true;
@@ -393,18 +396,24 @@ void coupled_candidate(double limit, bool strict) {
         records += patches.size();
         uploads += !patches.empty();
 #ifdef ONI_TEST_CUDA
-        device.apply(patches);
-        if (!patches.empty()) device.download(candidate);
+        device.commit_local_hits(patches);
+        if (!hits.empty()) {
+            device.download(candidate);
+            device.download_materials(resident);
+        }
         for (const auto& patch : patches) rules[patch.index] = patch.rule;
 #else
         validate_patches(patches, count);
+        for (const auto& hit : hits) apply_local_hit(candidate.data(), resident.data(), specific_heat, hit);
         for (const auto& patch : patches) apply_conduction_patch(candidate.data(), rules.data(), patch);
 #endif
         for (std::size_t i = 0; i < count; ++i) {
             const auto bits = [](float v) { return std::bit_cast<std::uint32_t>(v); };
             const auto& got = candidate[i];
             const auto& ref = cpu[i];
-            const auto field = bits(got.temperature) != bits(post[i].temperature) ? "scatter_temperature"
+            const auto field = resident[i].element != state[i].element ? "element"
+                             : bits(resident[i].mass) != bits(state[i].mass) ? "mass"
+                             : bits(got.temperature) != bits(post[i].temperature) ? "phase_temperature"
                              : bits(got.capacity) != bits(ref.capacity) ? "capacity"
                              : bits(got.right) != bits(ref.right) ? "right"
                              : bits(got.above) != bits(ref.above) ? "above" : nullptr;

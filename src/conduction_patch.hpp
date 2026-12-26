@@ -11,9 +11,27 @@
 
 namespace oni_flux {
 
+struct ResidentMaterial {
+    float mass;
+    std::uint16_t element;
+};
+
+// Only for unique, host-approved hits with no products, drops or notifications.
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+inline void apply_local_hit(ConductionCell* cells, ResidentMaterial* materials,
+                            const float* specific_heat, TransitionHit hit) {
+    auto& cell = cells[hit.cell];
+    auto& material = materials[hit.cell];
+    material.element = hit.choice.target;
+    cell.temperature += hit.choice.branch == Transition::heating ? -1.5f : 1.5f;
+    cell.capacity = material.mass * specific_heat[material.element];
+}
+
 struct ConductionPatch {
     std::size_t index;
-    ConductionCell value;
+    float right, above;
     TransitionRule rule;
 };
 
@@ -36,7 +54,7 @@ inline std::vector<ConductionPatch> conduction_patches(
             bits(a.right) != bits(b.right) || bits(a.above) != bits(b.above) ||
             old.occupied != rule.occupied || old.lower != rule.lower || old.higher != rule.higher ||
             bits(old.low) != bits(rule.low) || bits(old.high) != bits(rule.high))
-            result.push_back({i, b, rule});
+            result.push_back({i, b.right, b.above, rule});
     }
     return result;
 }
@@ -47,7 +65,8 @@ __host__ __device__
 #endif
 inline void apply_conduction_patch(ConductionCell* current, TransitionRule* rules,
                                    const ConductionPatch& patch) {
-    current[patch.index] = patch.value;
+    current[patch.index].right = patch.right;
+    current[patch.index].above = patch.above;
     if (rules) rules[patch.index] = patch.rule;
 }
 
