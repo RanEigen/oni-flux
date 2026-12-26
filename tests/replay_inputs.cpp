@@ -9,6 +9,7 @@ int main(int argc, char** argv) {
     if (argc != 3) return 2;
     const std::filesystem::path directory = argv[1];
     const std::string_view kind = argv[2];
+    const bool regional = kind == "captured_two_steps" || kind == "captured_regions" || kind == "captured_reverse";
     std::vector<unsigned char> elements(168);
     std::uint32_t count = kind == "oversized_count" ? 65536 : 1;
     std::uint32_t vacuum = kind == "missing_vacuum" ? 0 : 758759285;
@@ -20,10 +21,23 @@ int main(int argc, char** argv) {
         const std::uint32_t second_id = 0x80000001u;
         std::memcpy(elements.data() + 168, &second_id, 4);
     }
-    if (kind == "captured_heat" || kind == "captured_bad_heat") {
-        const float cp[] = {2, kind == "captured_heat" ? 8.0f : 0.0f};
+    if (regional || kind == "captured_heat" || kind == "captured_bad_heat") {
+        const float cp[] = {2, kind == "captured_bad_heat" ? 0.0f : 8.0f};
         std::memcpy(elements.data() + 4 + 12, cp, 4);
         std::memcpy(elements.data() + 168 + 12, cp + 1, 4);
+        const float k[] = {1, 3};
+        std::memcpy(elements.data() + 4 + 16, k, 4);
+        std::memcpy(elements.data() + 168 + 16, k + 1, 4);
+        const float gas[] = {1, 1, 2}, solid[] = {3, 1, 1};
+        std::memcpy(elements.data() + 4 + 20, gas, 12);
+        std::memcpy(elements.data() + 168 + 20, solid, 12);
+        elements[4 + 32] = 0x81;
+        elements[168 + 32] = 3;
+        const float high = 298.f; // First cell crosses 301 K during conduction.
+        std::memcpy(elements.data() + 4 + 40, &high, 4);
+        const std::uint16_t targets[] = {0xffff, 1, 0xffff, 0xffff};
+        std::memcpy(elements.data() + 4 + 44, targets, 4);
+        std::memcpy(elements.data() + 168 + 44, targets + 2, 4);
     }
     if (kind == "truncated_elements") elements.resize(4);
     std::vector<unsigned char> diseases(kind == "empty_diseases" ? 0 : 4);
@@ -55,8 +69,10 @@ int main(int argc, char** argv) {
         std::memcpy(cells.data() + 14 + 12, &first, 4);
         std::memcpy(cells.data() + 14 + 16 + 12, &second, 4);
     }
-    if (kind == "captured_heat" || kind == "captured_bad_heat") {
+    if (regional || kind == "captured_heat" || kind == "captured_bad_heat") {
         const float pair[] = {300, 4, 400, 2};
+        cells[14 + 3] = 85;
+        cells[14 + 16 + 3] = 255;
         std::memcpy(cells.data() + 14 + 8, pair, 8);
         std::memcpy(cells.data() + 14 + 16 + 8, pair + 2, 8);
     }
@@ -75,6 +91,25 @@ int main(int argc, char** argv) {
     frame[3] = 62; // 0.125 seconds
     frame[12] = 3;
     frame[16] = 2;
+    if (regional) {
+        // Three occupied cells. Two regions share only the middle cell.
+        const float third[] = {200, 4};
+        std::memcpy(cells.data() + 14 + 32 + 8, third, 8);
+        cells[14 + 32 + 3] = 255;
+        frame.resize(56);
+        const int left = kind == "captured_reverse" ? 28 : 0;
+        const int right = 28 - left;
+        frame[28 + 3] = 62;
+        if (kind == "captured_two_steps") {
+            const float elapsed = 0.4f; // Only the first record determines the frame clock.
+            std::memcpy(frame.data(), &elapsed, sizeof(elapsed));
+        }
+        frame[left + 12] = 2;
+        frame[left + 16] = 1;
+        frame[right + 4] = 1;
+        frame[right + 12] = 4; // Includes padding, clipped to width 3.
+        frame[right + 16] = 1;
+    }
     auto write = [&](const char* name, const std::vector<unsigned char>& data) {
         std::ofstream file(directory / name, std::ios::binary);
         file.exceptions(std::ios::failbit | std::ios::badbit);
@@ -86,7 +121,7 @@ int main(int argc, char** argv) {
     write("visibility.bin", {1, 2, 3, 4, 5, 6});
     call("CELLS", 2062421945u, cells.size(), true);
     call("START", 3363520610u, 0);
-    call("FRAME", 3519640899u, kind == "captured_bad_call" ? 27 : 28);
+    call("FRAME", 3519640899u, kind == "captured_bad_call" ? 27 : frame.size());
     call("VISIBILITY", 1078620451u, 6);
     log << "ONI_FIRST_FRAME_COMPLETE session=1\n";
     return log ? 0 : 3;

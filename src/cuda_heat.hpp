@@ -1,4 +1,8 @@
 #pragma once
+#include "ordered_conduction.hpp"
+#include "conduction_patch.hpp"
+#include "transition_probe.hpp"
+#include <vector>
 
 #include <cstddef>
 #include <span>
@@ -10,7 +14,8 @@ class CudaHeat {
 public:
     static bool available();
     CudaHeat(std::size_t width, std::span<const double> initial,
-             std::span<const double> capacity, double conductance, double seconds);
+             std::span<const double> capacity, double conductance, double seconds,
+             std::span<const double> conductivity = {});
     ~CudaHeat();
     CudaHeat(const CudaHeat&) = delete;
     CudaHeat& operator=(const CudaHeat&) = delete;
@@ -24,6 +29,33 @@ private:
     double* current_ = nullptr;
     double* next_ = nullptr;
     double* capacity_ = nullptr;
+    double* conductivity_ = nullptr;
+};
+
+// One region with precomputed contact coefficients, as in ordered_conduction.hpp.
+class CudaConduction {
+public:
+    CudaConduction(std::size_t width, std::span<const ConductionCell> initial,
+                   std::span<const TransitionRule> rules = {}, std::uint32_t elements = 0);
+    std::vector<TransitionHit> scan(ConductionRegion region);
+    ~CudaConduction();
+    CudaConduction(const CudaConduction&) = delete;
+    CudaConduction& operator=(const CudaConduction&) = delete;
+    void advance();
+    void advance(ConductionRegion region);
+    void apply(std::span<const ConductionPatch> patches);
+    void download(std::span<ConductionCell> output) const;
+
+private:
+    std::size_t width_, size_;
+    ConductionCell* current_ = nullptr;
+    ConductionCell* next_ = nullptr;
+    ConductionPatch* patches_ = nullptr;
+    std::size_t patch_capacity_ = 0;
+    TransitionRule* rules_ = nullptr;
+    TransitionHit* hits_ = nullptr;
+    unsigned* count_ = nullptr;
+    std::uint32_t elements_;
 };
 
 } // namespace oni_flux

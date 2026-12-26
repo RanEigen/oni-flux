@@ -18,10 +18,11 @@ void check(cudaError_t status, const char* operation) {
 }
 
 __global__ void exchange_heat(std::size_t width, std::size_t size, const double* current,
-                              const double* capacity, double coupling, double* next) {
+                              const double* capacity, double coupling, const double* conductivity,
+                              double* next) {
     const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < size) {
-        next[i] = detail::heat_cell(i, width, size, current, capacity, coupling);
+        next[i] = detail::heat_cell(i, width, size, current, capacity, coupling, conductivity);
     }
 }
 
@@ -36,10 +37,11 @@ bool CudaHeat::available() {
 }
 
 CudaHeat::CudaHeat(std::size_t width, std::span<const double> initial,
-                   std::span<const double> capacity, double conductance, double seconds)
+                   std::span<const double> capacity, double conductance, double seconds,
+                   std::span<const double> conductivity)
     : width_(width), size_(initial.size()), coupling_(conductance * seconds) {
     // Reuse the checked CPU step once at setup, outside the device loop.
-    (void)heat_step(width, initial, capacity, conductance, seconds);
+    (void)heat_step(width, initial, capacity, conductance, seconds, conductivity);
     if (size_ > 256ULL * 2147483647ULL) throw std::length_error("heat grid too large");
     const auto bytes = initial.size_bytes();
     try {
@@ -48,7 +50,13 @@ CudaHeat::CudaHeat(std::size_t width, std::span<const double> initial,
         check(cudaMalloc(&capacity_, bytes), "allocate capacity");
         check(cudaMemcpy(current_, initial.data(), bytes, cudaMemcpyHostToDevice), "upload temperature");
         check(cudaMemcpy(capacity_, capacity.data(), bytes, cudaMemcpyHostToDevice), "upload capacity");
+        if (!conductivity.empty()) {
+            check(cudaMalloc(&conductivity_, bytes), "allocate conductivity");
+            check(cudaMemcpy(conductivity_, conductivity.data(), bytes, cudaMemcpyHostToDevice),
+                  "upload conductivity");
+        }
     } catch (...) {
+        cudaFree(conductivity_);
         cudaFree(capacity_);
         cudaFree(next_);
         cudaFree(current_);
@@ -57,6 +65,7 @@ CudaHeat::CudaHeat(std::size_t width, std::span<const double> initial,
 }
 
 CudaHeat::~CudaHeat() {
+    cudaFree(conductivity_);
     cudaFree(capacity_);
     cudaFree(next_);
     cudaFree(current_);
@@ -65,7 +74,7 @@ CudaHeat::~CudaHeat() {
 void CudaHeat::advance() {
     constexpr unsigned threads = 256;
     const auto blocks = static_cast<unsigned>((size_ + threads - 1) / threads);
-    exchange_heat<<<blocks, threads>>>(width_, size_, current_, capacity_, coupling_, next_);
+    exchange_heat<<<blocks, threads>>>(width_, size_, current_, capacity_, coupling_, conductivity_, next_);
     check(cudaGetLastError(), "launch exchange_heat");
     std::swap(current_, next_);
 }
@@ -74,6 +83,133 @@ void CudaHeat::download(std::span<double> output) const {
     if (output.size() != size_) throw std::invalid_argument("heat download size mismatch");
     check(cudaMemcpy(output.data(), current_, output.size_bytes(), cudaMemcpyDeviceToHost),
           "download temperature");
+}
+
+
+namespace {
+__global__ void scan_transitions(const ConductionCell* cells, const TransitionRule* rules,
+                                 std::uint32_t elements, std::size_t width, ConductionRegion region,
+                                 TransitionHit* hits, unsigned* count) {
+    const auto j = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const auto columns = region.x1 - region.x0;
+    if (j >= columns * (region.y1 - region.y0)) return;
+    const auto i = (region.y0 + j / columns) * width + region.x0 + j % columns;
+    const auto choice = transition_choice(rules[i], cells[i].temperature, elements);
+    if (choice.branch != Transition::none)
+        hits[atomicAdd(count, 1u)] = {static_cast<std::uint32_t>(i), choice};
+}
+
+__global__ void scatter_contacts(ConductionCell* current, TransitionRule* rules,
+                                 const ConductionPatch* patches,
+                                 std::size_t count) {
+    const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    apply_conduction_patch(current, rules, patches[i]);
+}
+
+__global__ void conduct_region(const ConductionCell* input, ConductionCell* output,
+                               std::size_t width, std::size_t size, ConductionRegion region) {
+    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= size) return;
+    output[i] = input[i];
+    output[i].temperature = ordered_conduction_cell(input, i, width, region);
+}
+} // namespace
+
+CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell> initial,
+                               std::span<const TransitionRule> rules, std::uint32_t elements)
+    : width_(width), size_(initial.size()), elements_(elements) {
+    if (width == 0 || size_ == 0 || size_ % width || size_ > 256ULL * 2147483647ULL)
+        throw std::invalid_argument("invalid conduction grid dimensions");
+    if (!rules.empty() && (rules.size() != size_ || !elements || size_ > UINT32_MAX))
+        throw std::invalid_argument("invalid transition rules");
+    try {
+        check(cudaMalloc(&current_, initial.size_bytes()), "allocate conduction input");
+        check(cudaMalloc(&next_, initial.size_bytes()), "allocate conduction output");
+        check(cudaMemcpy(current_, initial.data(), initial.size_bytes(), cudaMemcpyHostToDevice),
+              "upload conduction grid");
+        if (!rules.empty()) {
+            check(cudaMalloc(&rules_, rules.size_bytes()), "allocate transition rules");
+            check(cudaMalloc(&hits_, size_ * sizeof(TransitionHit)), "allocate transition hits");
+            check(cudaMalloc(&count_, sizeof(unsigned)), "allocate transition count");
+            check(cudaMemcpy(rules_, rules.data(), rules.size_bytes(), cudaMemcpyHostToDevice),
+                  "upload transition rules");
+        }
+    } catch (...) {
+        cudaFree(count_);
+        cudaFree(hits_);
+        cudaFree(rules_);
+        cudaFree(next_);
+        cudaFree(current_);
+        throw;
+    }
+}
+
+CudaConduction::~CudaConduction() {
+    cudaFree(count_);
+    cudaFree(hits_);
+    cudaFree(rules_);
+    cudaFree(patches_);
+    cudaFree(next_);
+    cudaFree(current_);
+}
+
+void CudaConduction::advance() {
+    advance({0, 0, width_, size_ / width_});
+}
+
+void CudaConduction::advance(ConductionRegion region) {
+    if (!region.valid(width_, size_ / width_)) throw std::invalid_argument("invalid conduction region");
+    if (region.x0 == region.x1 || region.y0 == region.y1) return;
+    // Copy unchanged cells too: the next rectangle can overlap this one.
+    const auto blocks = static_cast<unsigned>((size_ + 255) / 256);
+    conduct_region<<<blocks, 256>>>(current_, next_, width_, size_, region);
+    check(cudaGetLastError(), "launch ordered conduction");
+    std::swap(current_, next_);
+}
+
+// Atomic append order is arbitrary. A preceding scatter updates rules in the same stream.
+std::vector<TransitionHit> CudaConduction::scan(ConductionRegion region) {
+    if (!rules_ || !region.valid(width_, size_ / width_))
+        throw std::invalid_argument("missing rules or invalid probe region");
+    const auto area = (region.x1 - region.x0) * (region.y1 - region.y0);
+    if (!area) return {};
+    check(cudaMemset(count_, 0, sizeof(unsigned)), "reset transition count");
+    const auto blocks = static_cast<unsigned>((area + 255) / 256);
+    scan_transitions<<<blocks, 256>>>(current_, rules_, elements_, width_, region, hits_, count_);
+    check(cudaGetLastError(), "launch transition scan");
+    unsigned count = 0;
+    check(cudaMemcpy(&count, count_, sizeof(count), cudaMemcpyDeviceToHost), "read transition count");
+    if (count > area) throw std::runtime_error("invalid transition count");
+    std::vector<TransitionHit> result(count);
+    if (count)
+        check(cudaMemcpy(result.data(), hits_, count * sizeof(TransitionHit), cudaMemcpyDeviceToHost),
+              "read transition hits");
+    return result;
+}
+
+void CudaConduction::apply(std::span<const ConductionPatch> patches) {
+    if (patches.empty()) return;
+    validate_patches(patches, size_);
+    if (patches.size() > patch_capacity_) {
+        ConductionPatch* larger = nullptr;
+        check(cudaMalloc(&larger, patches.size_bytes()), "allocate conduction patches");
+        cudaFree(patches_);
+        patches_ = larger;
+        patch_capacity_ = patches.size();
+    }
+    check(cudaMemcpy(patches_, patches.data(), patches.size_bytes(), cudaMemcpyHostToDevice),
+          "upload conduction patches");
+    // The next advance overwrites every output cell from current_.
+    const auto blocks = static_cast<unsigned>((patches.size() + 255) / 256);
+    scatter_contacts<<<blocks, 256>>>(current_, rules_, patches_, patches.size());
+    check(cudaGetLastError(), "launch conduction scatter");
+}
+
+void CudaConduction::download(std::span<ConductionCell> output) const {
+    if (output.size() != size_) throw std::invalid_argument("conduction download size mismatch");
+    check(cudaMemcpy(output.data(), current_, output.size_bytes(), cudaMemcpyDeviceToHost),
+          "download conduction grid");
 }
 
 } // namespace oni_flux

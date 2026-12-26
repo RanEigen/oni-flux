@@ -107,4 +107,10 @@ build-material/heat-cuda-test --material-frame "$FRAME" "$CHECK" "$ABI_SHA"
 build-material/heat-cuda-test --material-frame "$FRAME" "$CHECK" "$ABI_SHA" 1e-9
 ```
 
-按每格的元素索引查表，以质量乘比热作为热容量。零质量格绝热，正质量格的比热必须有限且大于零，否则拒绝。面热导仍统一取 1，model_dt 为最小正热容量除以 8 的模型步长，未换算成游戏秒。沿用上方逐位、绝对误差和能量验收条件，并核对 model=material-capacity、ABI 指纹、比热偏移和 model_dt 一致。结果只验证给定材料容量下的独立热模型，尚未校准原版传热规律。
+按每格的元素索引查表，以质量乘比热作为热容量。零质量格绝热，正质量格的比热必须有限且大于零，否则拒绝。默认面热导统一取 1，model_dt 为最小正热容量除以 8 的模型步长，未换算成游戏秒。沿用上方逐位、绝对误差和能量验收条件，并核对 model=material-capacity、ABI 指纹、比热偏移和 model_dt 一致。结果只验证给定材料容量下的独立热模型，尚未校准原版传热规律。
+
+### 可选的异质材料界面
+
+同一版本的私有头中若已核验导热字段，可在上方配置命令追加 `"-DONI_CONDUCTIVITY_MEMBER=$K_MEMBER"`。该成员必须为 float，且与比热偏移不同。重新构建后沿用 --material-frame 命令。核对两端输出的 conductivity_offset、interface=harmonic 和 model_dt。取消配置时显式清空该缓存变量。
+
+正质量格读取非负有限导热数值，在此模型中用作相对系数。基础热导取 1，界面乘以两侧系数的调和平均，任一侧为零则绝热。取最小正容量除以 8 倍最大系数作为模型步长；全零系数时按最大值 1 选步长，温度不变。该规则只用于等宽单元串联热阻的独立实验，未核验原版的导热单位、接触修正或更新顺序。
