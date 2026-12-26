@@ -1,3 +1,5 @@
+#include "phase_step.hpp"
+#include "conduction_patch.hpp"
 #include "transition_probe.hpp"
 #include "substep_clock.hpp"
 #include "conduction_contacts.hpp"
@@ -249,6 +251,110 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
     std::cout << "ordered_region steps=10000 external_checkpoints=4 peak_relative_drift=" << peak << '\n';
 }
 
+void coupled_candidate(double limit, bool strict) {
+    using namespace oni_flux;
+    const auto rejects = [](std::size_t first, std::size_t second) {
+        const ConductionPatch invalid[] = {{first, {}}, {second, {}}};
+        try {
+            validate_patches(invalid, 2);
+        } catch (const std::invalid_argument&) {
+            return true;
+        }
+        return false;
+    };
+    if (!rejects(0, 0) || !rejects(1, 0) || !rejects(1, 2))
+        throw std::runtime_error("unsafe patch indices accepted");
+    const PhaseMaterial table[] = {
+        {2, {1, {1, 1, 1}, 3, 255}, 0, 300, 0xffff, 1, false, true},
+        {4, {4, {1, 1, 1}, 2, 255}, 300, 0, 0, 0xffff, true, false}
+    };
+    constexpr std::size_t width = 31, count = width * 17;
+    constexpr ConductionRegion regions[] = {
+        {1, 0, 21, 12}, {10, 3, 31, 17}, {0, 4, 17, 16}, {3, 2, 4, 3}
+    };
+    std::vector<PhaseCell> state(count);
+    std::vector<ConductionCell> cpu(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        state[i] = {(i % 13) * 0.25f, static_cast<std::uint16_t>(i % 2), 255, false};
+        cpu[i].temperature = 240 + (i * 71 % 1200) / 10.f;
+    }
+    // Build the initial contacts without advancing any cell.
+    advance_phase_region(width, {}, table, state, cpu);
+    auto candidate = cpu;
+    auto materials = state;
+#ifdef ONI_TEST_CUDA
+    CudaConduction device(width, candidate);
+#endif
+    std::size_t events = 0, records = 0, uploads = 0;
+    bool first_bits = true;
+    for (unsigned pass = 0; pass < 256; ++pass) {
+        const auto region = regions[pass % 4];
+        const auto expected = advance_phase_region(width, region, table, state, cpu);
+#ifdef ONI_TEST_CUDA
+        device.advance(region);
+        device.download(candidate);
+#else
+        const auto old = candidate;
+        for (std::size_t i = 0; i < count; ++i)
+            candidate[i].temperature = ordered_conduction_cell(old.data(), i, width, region);
+#endif
+        auto post = candidate;
+        const auto observed = phase_step(width, region, table, materials, post);
+        const auto report = [&](std::size_t i, const char* field) {
+            std::cout << "coupled step=" << 1 + pass / 4 << " region=" << 1 + pass % 4
+                      << " cell=(" << i % width << ',' << i / width << ") field=" << field;
+        };
+        const auto mismatch = std::mismatch(expected.changes.begin(), expected.changes.end(),
+                                            observed.changes.begin(), observed.changes.end());
+        if (mismatch.first != expected.changes.end() || mismatch.second != observed.changes.end()) {
+            const auto a = mismatch.first == expected.changes.end() ? count : mismatch.first->cell;
+            const auto b = mismatch.second == observed.changes.end() ? count : mismatch.second->cell;
+            report(std::min(a, b), "transition");
+            std::cout << " event=" << mismatch.first - expected.changes.begin() << '\n';
+            throw std::runtime_error("coupled event mismatch");
+        }
+        events += observed.changes.size();
+        const auto patches = conduction_patches(candidate, post);
+        records += patches.size();
+        uploads += !patches.empty();
+#ifdef ONI_TEST_CUDA
+        device.apply(patches);
+        if (!patches.empty()) device.download(candidate);
+#else
+        validate_patches(patches, count);
+        for (const auto& patch : patches) candidate[patch.index] = patch.value;
+#endif
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto bits = [](float v) { return std::bit_cast<std::uint32_t>(v); };
+            const auto& got = candidate[i];
+            const auto& ref = cpu[i];
+            const auto field = bits(got.temperature) != bits(post[i].temperature) ? "scatter_temperature"
+                             : bits(got.capacity) != bits(ref.capacity) ? "capacity"
+                             : bits(got.right) != bits(ref.right) ? "right"
+                             : bits(got.above) != bits(ref.above) ? "above" : nullptr;
+            if (field) {
+                report(i, field);
+                std::cout << '\n';
+                throw std::runtime_error("coupled patch mismatch");
+            }
+            const bool differs = bits(got.temperature) != bits(ref.temperature);
+            const bool fail = !std::isfinite(got.temperature) || got.temperature < 0 ||
+                              (strict ? differs : std::abs(double(got.temperature) - ref.temperature) > limit);
+            if ((first_bits && differs) || fail) {
+                report(i, "temperature");
+                std::cout << " cpu_bits=" << bits(ref.temperature)
+                          << " candidate_bits=" << bits(got.temperature) << '\n';
+                first_bits = false;
+            }
+            if (fail) throw std::runtime_error("coupled temperature mismatch");
+        }
+    }
+    if (events != 421 || records != 1022 || uploads != 104)
+        throw std::runtime_error("missing coupled patch coverage");
+    std::cout << "coupled_regions=256 events=" << events << " nonempty_batches=" << uploads
+              << " patch_records=" << records << " payload_bytes=" << records * sizeof(ConductionPatch) << '\n';
+}
+
 // SHA-256 of little-endian float temperatures from the external sweep, not
 // from this gather. See docs/ordered-conduction.md for the reference boundary.
 void ordered_region(double limit, bool strict) {
@@ -497,6 +603,7 @@ int main(int argc, char** argv) {
         std::cout << "interface=harmonic\n";
         synthetic(31, 17, 10000, limit, strict, true);
         ordered_region(limit, strict);
+        coupled_candidate(limit, strict);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

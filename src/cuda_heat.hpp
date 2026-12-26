@@ -1,5 +1,6 @@
 #pragma once
 #include "ordered_conduction.hpp"
+#include "conduction_patch.hpp"
 
 #include <cstddef>
 #include <span>
@@ -38,12 +39,15 @@ public:
     CudaConduction& operator=(const CudaConduction&) = delete;
     void advance();
     void advance(ConductionRegion region);
+    void apply(std::span<const ConductionPatch> patches);
     void download(std::span<ConductionCell> output) const;
 
 private:
     std::size_t width_, size_;
     ConductionCell* current_ = nullptr;
     ConductionCell* next_ = nullptr;
+    ConductionPatch* patches_ = nullptr;
+    std::size_t patch_capacity_ = 0;
 };
 
 } // namespace oni_flux

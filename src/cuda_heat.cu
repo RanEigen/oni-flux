@@ -87,6 +87,12 @@ void CudaHeat::download(std::span<double> output) const {
 
 
 namespace {
+__global__ void scatter_contacts(ConductionCell* current, const ConductionPatch* patches,
+                                 std::size_t count) {
+    const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < count) current[patches[i].index] = patches[i].value;
+}
+
 __global__ void conduct_region(const ConductionCell* input, ConductionCell* output,
                                std::size_t width, std::size_t size, ConductionRegion region) {
     const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -113,6 +119,7 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
 }
 
 CudaConduction::~CudaConduction() {
+    cudaFree(patches_);
     cudaFree(next_);
     cudaFree(current_);
 }
@@ -129,6 +136,24 @@ void CudaConduction::advance(ConductionRegion region) {
     conduct_region<<<blocks, 256>>>(current_, next_, width_, size_, region);
     check(cudaGetLastError(), "launch ordered conduction");
     std::swap(current_, next_);
+}
+
+void CudaConduction::apply(std::span<const ConductionPatch> patches) {
+    if (patches.empty()) return;
+    validate_patches(patches, size_);
+    if (patches.size() > patch_capacity_) {
+        ConductionPatch* larger = nullptr;
+        check(cudaMalloc(&larger, patches.size_bytes()), "allocate conduction patches");
+        cudaFree(patches_);
+        patches_ = larger;
+        patch_capacity_ = patches.size();
+    }
+    check(cudaMemcpy(patches_, patches.data(), patches.size_bytes(), cudaMemcpyHostToDevice),
+          "upload conduction patches");
+    // The next advance overwrites every output cell from current_.
+    const auto blocks = static_cast<unsigned>((patches.size() + 255) / 256);
+    scatter_contacts<<<blocks, 256>>>(current_, patches_, patches.size());
+    check(cudaGetLastError(), "launch conduction scatter");
 }
 
 void CudaConduction::download(std::span<ConductionCell> output) const {
