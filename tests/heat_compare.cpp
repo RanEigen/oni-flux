@@ -116,7 +116,7 @@ struct TransitionProbe {
     std::uint32_t element_count = 0;
 };
 
-void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells,
+std::size_t run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells,
                  double limit, bool strict, bool regression,
                  std::span<const oni_flux::ConductionRegion> regions = {}, std::uint32_t substeps = 1,
                  const TransitionProbe& probe = {}) {
@@ -144,7 +144,7 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
         if (corner[3].temperature != 25.875f)
             throw std::runtime_error("ordered step=1 cell=(1,1) field=temperature contact order");
     }
-    CudaConduction device(width, cells);
+    CudaConduction device(width, cells, probe.rules, probe.element_count);
     auto result = cells;
     bool first = true;
 #else
@@ -171,13 +171,29 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
         device.download(result);
 #endif
         if (!probe.rules.empty()) {
+#ifdef ONI_TEST_CUDA
+            auto hits = device.scan(region);
+#else
+            // Reverse the order to exercise reconstruction independently of thread order.
+            std::vector<TransitionHit> hits;
+            for (auto y = region.y1; y > region.y0; --y) {
+                for (auto x = region.x1; x > region.x0; --x) {
+                    const auto i = (y - 1) * width + x - 1;
+                    const auto c = transition_choice(probe.rules[i], result[i].temperature, probe.element_count);
+                    if (c.branch != Transition::none)
+                        hits.push_back({static_cast<std::uint32_t>(i), c});
+                }
+            }
+#endif
+            std::sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.cell < b.cell; });
+            auto hit = hits.begin();
             for (auto y = region.y0; y < region.y1; ++y) {
                 for (auto x = region.x0; x < region.x1; ++x) {
                     const auto i = y * width + x;
                     const auto choice = transition_choice(probe.rules[i], next[i], probe.element_count);
                     const float actual = result[i].temperature;
                     if (!std::isfinite(actual) || actual < 0) continue; // Numeric check below.
-                    const auto other = transition_choice(probe.rules[i], actual, probe.element_count);
+                    const auto other = hit != hits.end() && hit->cell == i ? (hit++)->choice : TransitionChoice{};
                     const bool mismatch = choice != other;
                     const bool candidate = choice.branch != Transition::none;
                     if (mismatch || (candidate && candidates == 0)) {
@@ -198,6 +214,7 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
                     candidates += candidate;
                 }
             }
+            if (hit != hits.end()) throw std::runtime_error("duplicate or out-of-region transition");
         }
 #ifdef ONI_TEST_CUDA
         for (std::size_t i = 0; i < count; ++i) {
@@ -223,7 +240,7 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
             if (!regions.empty()) std::cout << "regions=" << regions.size() << ' ';
             std::cout << "ordered_region steps=" << substeps << " max_change_K=" << max_change
                       << " energy_delta=" << total(result) - initial << '\n';
-            return;
+            return candidates;
         }
         peak = std::max(peak, std::abs(total(result) - initial) / initial);
         if (peak > 1e-6L) throw std::runtime_error("ordered energy drift at step " + std::to_string(step));
@@ -249,6 +266,26 @@ void run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>& cells
         }
     }
     std::cout << "ordered_region steps=10000 external_checkpoints=4 peak_relative_drift=" << peak << '\n';
+    return candidates;
+}
+
+void transition_scan(double limit, bool strict) {
+    using namespace oni_flux;
+    // More than one block of hits, then a nonempty rectangle without hits,
+    // an empty rectangle and a clipped subset. No contact can change a tie.
+    std::vector<ConductionCell> cells(31 * 17, {303, 1, 0, 0});
+    TransitionProbe probe;
+    probe.element_count = 2;
+    probe.rules.resize(cells.size(), {300, 300, 0, 1, true});
+    for (std::size_t i = 0; i < cells.size(); ++i)
+        cells[i].temperature = i % 2 ? 304 : 296;
+    cells[0].temperature = 303;
+    cells[1].temperature = 297;
+    probe.rules[2].occupied = false;
+    probe.rules[3].higher = 2;
+    const ConductionRegion regions[] = {{0, 0, 31, 17}, {0, 0, 4, 1}, {3, 2, 3, 5}, {2, 1, 5, 3}};
+    if (run_ordered(31, cells, limit, strict, false, regions, 2, probe) != 1058)
+        throw std::runtime_error("unexpected transition hit count");
 }
 
 void coupled_candidate(double limit, bool strict) {
@@ -604,6 +641,7 @@ int main(int argc, char** argv) {
         synthetic(31, 17, 10000, limit, strict, true);
         ordered_region(limit, strict);
         coupled_candidate(limit, strict);
+        transition_scan(limit, strict);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

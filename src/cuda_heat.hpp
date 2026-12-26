@@ -1,6 +1,8 @@
 #pragma once
 #include "ordered_conduction.hpp"
 #include "conduction_patch.hpp"
+#include "transition_probe.hpp"
+#include <vector>
 
 #include <cstddef>
 #include <span>
@@ -33,7 +35,9 @@ private:
 // One region with precomputed contact coefficients, as in ordered_conduction.hpp.
 class CudaConduction {
 public:
-    CudaConduction(std::size_t width, std::span<const ConductionCell> initial);
+    CudaConduction(std::size_t width, std::span<const ConductionCell> initial,
+                   std::span<const TransitionRule> rules = {}, std::uint32_t elements = 0);
+    std::vector<TransitionHit> scan(ConductionRegion region);
     ~CudaConduction();
     CudaConduction(const CudaConduction&) = delete;
     CudaConduction& operator=(const CudaConduction&) = delete;
@@ -48,6 +52,10 @@ private:
     ConductionCell* next_ = nullptr;
     ConductionPatch* patches_ = nullptr;
     std::size_t patch_capacity_ = 0;
+    TransitionRule* rules_ = nullptr;
+    TransitionHit* hits_ = nullptr;
+    unsigned* count_ = nullptr;
+    std::uint32_t elements_;
 };
 
 } // namespace oni_flux

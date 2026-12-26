@@ -20,8 +20,16 @@ struct TransitionChoice {
     bool operator==(const TransitionChoice&) const = default;
 };
 
+struct TransitionHit {
+    std::uint32_t cell;
+    TransitionChoice choice;
+};
+
 // Temperatures and active thresholds have been checked for finiteness.
 // Compare the two backends' choices exactly, even in temperature tolerance mode.
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
 inline TransitionChoice transition_choice(const TransitionRule& rule, float temperature,
                                            std::uint32_t element_count) {
     if (!rule.occupied) return {};
