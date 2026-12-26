@@ -291,7 +291,7 @@ void transition_scan(double limit, bool strict) {
 void coupled_candidate(double limit, bool strict) {
     using namespace oni_flux;
     const auto rejects = [](std::size_t first, std::size_t second) {
-        const ConductionPatch invalid[] = {{first, {}}, {second, {}}};
+        const ConductionPatch invalid[] = {{first, {}, {}}, {second, {}, {}}};
         try {
             validate_patches(invalid, 2);
         } catch (const std::invalid_argument&) {
@@ -319,8 +319,20 @@ void coupled_candidate(double limit, bool strict) {
     advance_phase_region(width, {}, table, state, cpu);
     auto candidate = cpu;
     auto materials = state;
+    const auto make_rule = [&](PhaseCell cell) {
+        const auto& m = table[cell.element];
+        return TransitionRule{m.low, m.high, m.lower, m.higher, cell.mass > 0};
+    };
+    std::vector<TransitionRule> rules(count);
+    std::transform(materials.begin(), materials.end(), rules.begin(), make_rule);
+    // A threshold-only edit must survive even with identical thermal fields.
+    auto updated = rules;
+    updated[1].low += 1;
+    const auto test = conduction_patches(cpu, cpu, rules, updated);
+    if (test.size() != 1 || test.front().index != 1 || test.front().rule.low != updated[1].low)
+        throw std::runtime_error("missing rule-only patch");
 #ifdef ONI_TEST_CUDA
-    CudaConduction device(width, candidate);
+    CudaConduction device(width, candidate, rules, std::size(table));
 #endif
     std::size_t events = 0, records = 0, uploads = 0;
     bool first_bits = true;
@@ -341,6 +353,31 @@ void coupled_candidate(double limit, bool strict) {
             std::cout << "coupled step=" << 1 + pass / 4 << " region=" << 1 + pass % 4
                       << " cell=(" << i % width << ',' << i / width << ") field=" << field;
         };
+#ifdef ONI_TEST_CUDA
+        auto hits = device.scan(region);
+        std::sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.cell < b.cell; });
+#else
+        std::vector<TransitionHit> hits;
+        for (auto y = region.y0; y < region.y1; ++y) {
+            for (auto x = region.x0; x < region.x1; ++x) {
+                const auto i = y * width + x;
+                const auto choice = transition_choice(rules[i], candidate[i].temperature, std::size(table));
+                if (choice.branch != Transition::none)
+                    hits.push_back({static_cast<std::uint32_t>(i), choice});
+            }
+        }
+#endif
+        const auto scan = std::mismatch(hits.begin(), hits.end(), observed.changes.begin(),
+                                        observed.changes.end(), [](const TransitionHit& hit, const PhaseChange& c) {
+            return hit.cell == c.cell && hit.choice.branch == c.branch && hit.choice.target == c.target;
+        });
+        if (scan.first != hits.end() || scan.second != observed.changes.end()) {
+            const auto a = scan.first == hits.end() ? count : scan.first->cell;
+            const auto b = scan.second == observed.changes.end() ? count : scan.second->cell;
+            report(std::min(a, b), "transition_rule");
+            std::cout << " event=" << scan.first - hits.begin() << '\n';
+            throw std::runtime_error("resident transition rule mismatch");
+        }
         const auto mismatch = std::mismatch(expected.changes.begin(), expected.changes.end(),
                                             observed.changes.begin(), observed.changes.end());
         if (mismatch.first != expected.changes.end() || mismatch.second != observed.changes.end()) {
@@ -351,15 +388,17 @@ void coupled_candidate(double limit, bool strict) {
             throw std::runtime_error("coupled event mismatch");
         }
         events += observed.changes.size();
-        const auto patches = conduction_patches(candidate, post);
+        std::transform(materials.begin(), materials.end(), updated.begin(), make_rule);
+        const auto patches = conduction_patches(candidate, post, rules, updated);
         records += patches.size();
         uploads += !patches.empty();
 #ifdef ONI_TEST_CUDA
         device.apply(patches);
         if (!patches.empty()) device.download(candidate);
+        for (const auto& patch : patches) rules[patch.index] = patch.rule;
 #else
         validate_patches(patches, count);
-        for (const auto& patch : patches) candidate[patch.index] = patch.value;
+        for (const auto& patch : patches) apply_conduction_patch(candidate.data(), rules.data(), patch);
 #endif
         for (std::size_t i = 0; i < count; ++i) {
             const auto bits = [](float v) { return std::bit_cast<std::uint32_t>(v); };

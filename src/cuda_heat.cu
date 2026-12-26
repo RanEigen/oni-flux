@@ -99,10 +99,12 @@ __global__ void scan_transitions(const ConductionCell* cells, const TransitionRu
         hits[atomicAdd(count, 1u)] = {static_cast<std::uint32_t>(i), choice};
 }
 
-__global__ void scatter_contacts(ConductionCell* current, const ConductionPatch* patches,
+__global__ void scatter_contacts(ConductionCell* current, TransitionRule* rules,
+                                 const ConductionPatch* patches,
                                  std::size_t count) {
     const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < count) current[patches[i].index] = patches[i].value;
+    if (i >= count) return;
+    apply_conduction_patch(current, rules, patches[i]);
 }
 
 __global__ void conduct_region(const ConductionCell* input, ConductionCell* output,
@@ -166,7 +168,7 @@ void CudaConduction::advance(ConductionRegion region) {
     std::swap(current_, next_);
 }
 
-// Rules remain fixed for this read-only probe. Atomic append order is arbitrary.
+// Atomic append order is arbitrary. A preceding scatter updates rules in the same stream.
 std::vector<TransitionHit> CudaConduction::scan(ConductionRegion region) {
     if (!rules_ || !region.valid(width_, size_ / width_))
         throw std::invalid_argument("missing rules or invalid probe region");
@@ -188,7 +190,6 @@ std::vector<TransitionHit> CudaConduction::scan(ConductionRegion region) {
 
 void CudaConduction::apply(std::span<const ConductionPatch> patches) {
     if (patches.empty()) return;
-    if (rules_) throw std::logic_error("cannot patch fixed transition rules");
     validate_patches(patches, size_);
     if (patches.size() > patch_capacity_) {
         ConductionPatch* larger = nullptr;
@@ -201,7 +202,7 @@ void CudaConduction::apply(std::span<const ConductionPatch> patches) {
           "upload conduction patches");
     // The next advance overwrites every output cell from current_.
     const auto blocks = static_cast<unsigned>((patches.size() + 255) / 256);
-    scatter_contacts<<<blocks, 256>>>(current_, patches_, patches.size());
+    scatter_contacts<<<blocks, 256>>>(current_, rules_, patches_, patches.size());
     check(cudaGetLastError(), "launch conduction scatter");
 }
 
