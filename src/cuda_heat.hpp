@@ -38,7 +38,8 @@ public:
     CudaConduction(std::size_t width, std::span<const ConductionCell> initial,
                    std::span<const TransitionRule> rules = {}, std::uint32_t elements = 0,
                    std::span<const ResidentMaterial> materials = {},
-                   std::span<const float> specific_heat = {});
+                   std::span<const float> specific_heat = {},
+                   std::span<const float> pairs = {}, std::span<const TransitionRule> by_element = {});
     std::vector<TransitionHit> scan(ConductionRegion region);
     ~CudaConduction();
     CudaConduction(const CudaConduction&) = delete;
@@ -62,6 +63,8 @@ private:
     std::uint32_t elements_;
     ResidentMaterial* materials_ = nullptr;
     float* specific_heat_ = nullptr;
+    float* pairs_ = nullptr;
+    TransitionRule* by_element_ = nullptr;
     unsigned pending_ = 0;
 };
 

@@ -288,7 +288,7 @@ void transition_scan(double limit, bool strict) {
         throw std::runtime_error("unexpected transition hit count");
 }
 
-void coupled_candidate(double limit, bool strict) {
+void coupled_candidate(double limit, bool strict, bool lookup) {
     using namespace oni_flux;
     const auto rejects = [](std::size_t first, std::size_t second) {
         const ConductionPatch invalid[] = {{first, 0, 0, {}}, {second, 0, 0, {}}};
@@ -320,7 +320,7 @@ void coupled_candidate(double limit, bool strict) {
     auto candidate = cpu;
     auto materials = state;
     std::vector<ResidentMaterial> resident;
-    for (auto cell : state) resident.push_back({cell.mass, cell.element});
+    for (auto cell : state) resident.push_back({cell.mass, cell.element, cell.insulation});
     const float specific_heat[] = {table[0].specific_heat, table[1].specific_heat};
     const auto make_rule = [&](PhaseCell cell) {
         const auto& m = table[cell.element];
@@ -334,8 +334,26 @@ void coupled_candidate(double limit, bool strict) {
     const auto test = conduction_patches(cpu, cpu, rules, updated);
     if (test.size() != 1 || test.front().index != 1 || test.front().rule.low != updated[1].low)
         throw std::runtime_error("missing rule-only patch");
+    std::vector<float> pairs;
+    std::vector<TransitionRule> by_element;
+    if (lookup) {
+        for (const auto& a : table) {
+            by_element.push_back({a.low, a.high, a.lower, a.higher, false});
+            for (const auto& b : table)
+                pairs.push_back(oni_flux::detail::contact_factor(a.contact, b.contact));
+        }
+        validate_pair_table(resident, std::size(table), pairs, by_element);
+        auto insulated = resident;
+        insulated[1].insulation = 254;
+        try {
+            validate_pair_table(insulated, std::size(table), pairs, by_element);
+            throw std::runtime_error("insulated grid accepted for uninsulated lookup");
+        } catch (const std::invalid_argument&) {
+            // Per-cell insulation requires the patch path.
+        }
+    }
 #ifdef ONI_TEST_CUDA
-    CudaConduction device(width, candidate, rules, std::size(table), resident, specific_heat);
+    CudaConduction device(width, candidate, rules, std::size(table), resident, specific_heat, pairs, by_element);
 #endif
     std::size_t events = 0, records = 0, uploads = 0;
     bool first_bits = true;
@@ -391,8 +409,11 @@ void coupled_candidate(double limit, bool strict) {
             throw std::runtime_error("coupled event mismatch");
         }
         events += observed.changes.size();
-        std::transform(materials.begin(), materials.end(), updated.begin(), make_rule);
-        const auto patches = conduction_patches(candidate, post, rules, updated);
+        std::vector<ConductionPatch> patches;
+        if (!lookup) {
+            std::transform(materials.begin(), materials.end(), updated.begin(), make_rule);
+            patches = conduction_patches(candidate, post, rules, updated);
+        }
         records += patches.size();
         uploads += !patches.empty();
 #ifdef ONI_TEST_CUDA
@@ -405,6 +426,12 @@ void coupled_candidate(double limit, bool strict) {
 #else
         validate_patches(patches, count);
         for (const auto& hit : hits) apply_local_hit(candidate.data(), resident.data(), specific_heat, hit);
+        if (lookup && !hits.empty()) {
+            // Reverse traversal also checks that no edge needs the neighbour's new edge.
+            for (std::size_t i = count; i-- > 0;)
+                rebuild_local_cell(candidate.data(), resident.data(), rules.data(), by_element.data(),
+                                   pairs.data(), std::size(table), width, count, i);
+        }
         for (const auto& patch : patches) apply_conduction_patch(candidate.data(), rules.data(), patch);
 #endif
         for (std::size_t i = 0; i < count; ++i) {
@@ -434,9 +461,10 @@ void coupled_candidate(double limit, bool strict) {
             if (fail) throw std::runtime_error("coupled temperature mismatch");
         }
     }
-    if (events != 421 || records != 1022 || uploads != 104)
+    if (events != 421 || records != (lookup ? 0 : 1022) || uploads != (lookup ? 0 : 104))
         throw std::runtime_error("missing coupled patch coverage");
-    std::cout << "coupled_regions=256 events=" << events << " nonempty_batches=" << uploads
+    std::cout << (lookup ? "resident_regions=256 events=" : "coupled_regions=256 events=")
+              << events << " nonempty_batches=" << uploads
               << " patch_records=" << records << " payload_bytes=" << records * sizeof(ConductionPatch) << '\n';
 }
 
@@ -688,7 +716,8 @@ int main(int argc, char** argv) {
         std::cout << "interface=harmonic\n";
         synthetic(31, 17, 10000, limit, strict, true);
         ordered_region(limit, strict);
-        coupled_candidate(limit, strict);
+        coupled_candidate(limit, strict, false);
+        coupled_candidate(limit, strict, true);
         transition_scan(limit, strict);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

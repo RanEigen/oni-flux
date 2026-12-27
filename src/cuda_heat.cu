@@ -106,6 +106,14 @@ __global__ void update_local_phases(ConductionCell* cells, ResidentMaterial* mat
     if (i < count) apply_local_hit(cells, materials, specific_heat, hits[i]);
 }
 
+__global__ void rebuild_local_grid(ConductionCell* cells, const ResidentMaterial* materials,
+                                   TransitionRule* rules, const TransitionRule* by_element,
+                                   const float* pairs, std::size_t elements, std::size_t width,
+                                   std::size_t size) {
+    const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < size) rebuild_local_cell(cells, materials, rules, by_element, pairs, elements, width, size, i);
+}
+
 __global__ void scatter_contacts(ConductionCell* current, TransitionRule* rules,
                                  const ConductionPatch* patches,
                                  std::size_t count) {
@@ -126,7 +134,8 @@ __global__ void conduct_region(const ConductionCell* input, ConductionCell* outp
 CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell> initial,
                                std::span<const TransitionRule> rules, std::uint32_t elements,
                                std::span<const ResidentMaterial> materials,
-                               std::span<const float> specific_heat)
+                               std::span<const float> specific_heat, std::span<const float> pairs,
+                               std::span<const TransitionRule> by_element)
     : width_(width), size_(initial.size()), elements_(elements) {
     if (width == 0 || size_ == 0 || size_ % width || size_ > 256ULL * 2147483647ULL)
         throw std::invalid_argument("invalid conduction grid dimensions");
@@ -135,11 +144,20 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
     if ((!materials.empty() || !specific_heat.empty()) &&
         (rules.empty() || materials.size() != size_ || specific_heat.size() != elements))
         throw std::invalid_argument("invalid resident material dimensions");
+    if (!pairs.empty() || !by_element.empty()) validate_pair_table(materials, elements, pairs, by_element);
     try {
         check(cudaMalloc(&current_, initial.size_bytes()), "allocate conduction input");
         check(cudaMalloc(&next_, initial.size_bytes()), "allocate conduction output");
         check(cudaMemcpy(current_, initial.data(), initial.size_bytes(), cudaMemcpyHostToDevice),
               "upload conduction grid");
+        if (!pairs.empty()) {
+            check(cudaMalloc(&pairs_, pairs.size_bytes()), "allocate pair table");
+            check(cudaMalloc(&by_element_, by_element.size_bytes()), "allocate element rules");
+            check(cudaMemcpy(pairs_, pairs.data(), pairs.size_bytes(), cudaMemcpyHostToDevice),
+                  "upload pair table");
+            check(cudaMemcpy(by_element_, by_element.data(), by_element.size_bytes(), cudaMemcpyHostToDevice),
+                  "upload element rules");
+        }
         if (!materials.empty()) {
             check(cudaMalloc(&materials_, materials.size_bytes()), "allocate phase cells");
             check(cudaMalloc(&specific_heat_, specific_heat.size_bytes()), "allocate specific heats");
@@ -156,6 +174,8 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
                   "upload transition rules");
         }
     } catch (...) {
+        cudaFree(pairs_);
+        cudaFree(by_element_);
         cudaFree(materials_);
         cudaFree(specific_heat_);
         cudaFree(count_);
@@ -168,6 +188,8 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
 }
 
 CudaConduction::~CudaConduction() {
+    cudaFree(pairs_);
+    cudaFree(by_element_);
     cudaFree(materials_);
     cudaFree(specific_heat_);
     cudaFree(count_);
@@ -219,6 +241,7 @@ void CudaConduction::commit_local_hits(std::span<const ConductionPatch> patches)
     if (!pending_ && patches.empty()) return;
     if (!materials_ || !pending_)
         throw std::logic_error("local commit requires a current scan and resident materials");
+    if (pairs_ && !patches.empty()) throw std::invalid_argument("unexpected patches for resident contacts");
     validate_patches(patches, size_);
     if (patches.size() > patch_capacity_) {
         ConductionPatch* larger = nullptr;
@@ -235,6 +258,13 @@ void CudaConduction::commit_local_hits(std::span<const ConductionPatch> patches)
     update_local_phases<<<phase_blocks, 256>>>(current_, materials_, specific_heat_, hits_, pending_);
     pending_ = 0;
     check(cudaGetLastError(), "launch local phase changes");
+    if (pairs_) {
+        const auto blocks = static_cast<unsigned>((size_ + 255) / 256);
+        rebuild_local_grid<<<blocks, 256>>>(current_, materials_, rules_, by_element_,
+                                            pairs_, elements_, width_, size_);
+        check(cudaGetLastError(), "launch resident contact rebuild");
+        return;
+    }
     if (patches.empty()) return;
     // The next advance overwrites every output cell from current_.
     const auto blocks = static_cast<unsigned>((patches.size() + 255) / 256);

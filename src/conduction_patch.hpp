@@ -4,6 +4,7 @@
 #include "transition_probe.hpp"
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
@@ -14,6 +15,7 @@ namespace oni_flux {
 struct ResidentMaterial {
     float mass;
     std::uint16_t element;
+    std::uint8_t insulation = 255;
 };
 
 // Only for unique, host-approved hits with no products, drops or notifications.
@@ -27,6 +29,38 @@ inline void apply_local_hit(ConductionCell* cells, ResidentMaterial* materials,
     material.element = hit.choice.target;
     cell.temperature += hit.choice.branch == Transition::heating ? -1.5f : 1.5f;
     cell.capacity = material.mass * specific_heat[material.element];
+}
+
+inline void validate_pair_table(std::span<const ResidentMaterial> materials, std::size_t elements,
+                                std::span<const float> pairs, std::span<const TransitionRule> by_element) {
+    if (materials.empty() || !elements || elements > 65535 || by_element.size() != elements ||
+        pairs.size() != elements * elements)
+        throw std::invalid_argument("invalid resident pair table");
+    for (const auto& m : materials)
+        if (m.element >= elements || m.insulation != 255)
+            throw std::invalid_argument("pair lookup requires valid uninsulated materials");
+    for (float k : pairs)
+        if (!std::isfinite(k) || k < 0) throw std::invalid_argument("invalid resident conductance");
+}
+
+// Uninsulated, fixed material table. Each worker writes only its own outgoing
+// contacts and rule. All temperature/capacity and element writes precede this pass.
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+inline void rebuild_local_cell(ConductionCell* cells, const ResidentMaterial* materials,
+                               TransitionRule* rules, const TransitionRule* by_element,
+                               const float* pairs, std::size_t elements, std::size_t width,
+                               std::size_t size, std::size_t i) {
+    const auto& material = materials[i];
+    const auto* row = pairs + material.element * elements;
+    rules[i] = by_element[material.element];
+    rules[i].occupied = material.mass > 0;
+    auto& cell = cells[i];
+    cell.right = cell.capacity && i % width + 1 < width && cells[i + 1].capacity
+        ? row[materials[i + 1].element] : 0.f;
+    cell.above = cell.capacity && i < size - width && cells[i + width].capacity
+        ? row[materials[i + width].element] : 0.f;
 }
 
 struct ConductionPatch {
