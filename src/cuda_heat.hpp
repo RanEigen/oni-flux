@@ -1,6 +1,7 @@
 #pragma once
 #include "ordered_conduction.hpp"
 #include "conduction_patch.hpp"
+#include "batch_check.hpp"
 #include "transition_probe.hpp"
 #include <vector>
 
@@ -48,6 +49,8 @@ public:
     void advance(ConductionRegion region);
     // No intermediate readback or event publication. Requires a closed local table.
     void advance_local(std::span<const ConductionRegion> schedule);
+    // Diagnostic path only. One status readback at the end, no rollback on failure.
+    void advance_local_checked(std::span<const ConductionRegion> schedule);
     // Commit only after the host has checked all hits and prepared the contact updates.
     void commit_local_hits(std::span<const ConductionPatch> patches);
     void download(std::span<ConductionCell> output) const;
@@ -72,6 +75,8 @@ private:
     std::uint32_t batch_ = 0;
     bool local_only_ = false;
     void begin_batch();
+    FaultKey* fault_ = nullptr;
+    void run_local(std::span<const ConductionRegion> schedule, bool checked);
 };
 
 } // namespace oni_flux

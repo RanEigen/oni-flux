@@ -127,6 +127,14 @@ __global__ void scatter_contacts(ConductionCell* current, TransitionRule* rules,
     apply_conduction_patch(current, rules, patches[i]);
 }
 
+__global__ void inspect_batch(const ConductionCell* cells, const ResidentMaterial* materials,
+                              std::size_t size, std::size_t slot, FaultKey* first) {
+    const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= size) return;
+    const auto key = batch_fault(slot, i, cells[i], materials[i]);
+    if (key != no_fault) atomicMin(first, key);
+}
+
 __global__ void conduct_local(const ConductionCell* input, ConductionCell* output,
                               ResidentMaterial* materials, const float* specific_heat,
                               const TransitionRule* table, std::uint32_t elements,
@@ -180,6 +188,7 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
         check(cudaMemcpy(current_, initial.data(), initial.size_bytes(), cudaMemcpyHostToDevice),
               "upload conduction grid");
         if (!pairs.empty()) {
+            if (local_only_) check(cudaMalloc(&fault_, sizeof(FaultKey)), "allocate batch fault");
             check(cudaMalloc(&marks_, size_ * sizeof(*marks_)), "allocate phase marks");
             check(cudaMalloc(&pairs_, pairs.size_bytes()), "allocate pair table");
             check(cudaMalloc(&by_element_, by_element.size_bytes()), "allocate element rules");
@@ -204,6 +213,7 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
                   "upload transition rules");
         }
     } catch (...) {
+        cudaFree(fault_);
         cudaFree(marks_);
         cudaFree(pairs_);
         cudaFree(by_element_);
@@ -219,6 +229,7 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
 }
 
 CudaConduction::~CudaConduction() {
+    cudaFree(fault_);
     cudaFree(marks_);
     cudaFree(pairs_);
     cudaFree(by_element_);
@@ -276,12 +287,28 @@ void CudaConduction::begin_batch() {
 }
 
 void CudaConduction::advance_local(std::span<const ConductionRegion> schedule) {
+    run_local(schedule, false);
+}
+
+void CudaConduction::advance_local_checked(std::span<const ConductionRegion> schedule) {
+    run_local(schedule, true);
+}
+
+void CudaConduction::run_local(std::span<const ConductionRegion> schedule, bool checked) {
     if (!local_only_) throw std::logic_error("local batch requires event-free resident materials");
     for (const auto region : schedule)
         if (!region.valid(width_, size_ / width_)) throw std::invalid_argument("invalid batch region");
     pending_ = 0;
     const auto blocks = static_cast<unsigned>((size_ + 255) / 256);
+    if (checked) {
+        if (schedule.size() > max_checked_slots) throw std::length_error("batch schedule too long");
+        check(cudaMemsetAsync(fault_, 0xff, sizeof(FaultKey)), "clear batch fault");
+        inspect_batch<<<blocks, 256>>>(current_, materials_, size_, 0, fault_);
+        check(cudaGetLastError(), "inspect initial batch grid");
+    }
+    std::size_t slot = 0;
     for (const auto region : schedule) {
+        ++slot;
         const auto area = (region.x1 - region.x0) * (region.y1 - region.y0);
         if (!area) continue;
         begin_batch();
@@ -293,6 +320,15 @@ void CudaConduction::advance_local(std::span<const ConductionRegion> schedule) {
                                         width_, size_, region, marks_, batch_);
         check(cudaGetLastError(), "launch marked contacts");
         std::swap(current_, next_);
+        if (checked) {
+            inspect_batch<<<blocks, 256>>>(current_, materials_, size_, slot, fault_);
+            check(cudaGetLastError(), "inspect batch grid");
+        }
+    }
+    if (checked) {
+        FaultKey first;
+        check(cudaMemcpy(&first, fault_, sizeof(first), cudaMemcpyDeviceToHost), "read batch fault");
+        check_batch_result(first, width_);
     }
 }
 

@@ -1,3 +1,4 @@
+#include "batch_check.hpp"
 #include "phase_step.hpp"
 #include "conduction_patch.hpp"
 #include "transition_probe.hpp"
@@ -329,6 +330,58 @@ void check_contact_ownership() {
     }
 }
 
+void check_batch_faults() {
+    using namespace oni_flux;
+    const ResidentMaterial sample{1, 0};
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    if (batch_fault(0, 0, {-0.f, FLT_MAX, 0, 1}, sample) != no_fault ||
+        batch_fault(0, 0, {nan, -1, 0, 0}, sample) != 0 ||
+        batch_fault(0, 0, {0, inf, 0, 0}, sample) != 1 ||
+        batch_fault(0, 0, {0, 0, -1, nan}, sample) != 2 ||
+        batch_fault(0, 0, {0, 0, 0, -inf}, sample) != 3 ||
+        batch_fault(0, 0, {}, {-1, 0}) != 4 ||
+        batch_fault(max_checked_slots, UINT32_MAX, {}, {-1, 0}) != no_fault - 3)
+        throw std::runtime_error("batch fault encoding");
+
+    // Two cells overflow in one region, a lower index overflows later.
+    // Slot 1 is empty and must still count toward the diagnostic position.
+    const ConductionRegion schedule[] = {{}, {1, 0, 3, 1}, {0, 0, 1, 1}};
+    const TransitionRule table[] = {{0, 300, 0xffff, 1, true, true},
+                                    {0, 0, 0xffff, 0xffff, true, true}};
+    const float cp[] = {1, FLT_MAX};
+    ResidentMaterial materials[] = {{2, 0}, {2, 0}, {2, 0}};
+    ConductionCell cells[] = {{310, 2, 0, 0}, {310, 2, 0, 0}, {310, 2, 0, 0}};
+    constexpr auto expected = "batch slot=2 cell=(1,0) field=capacity";
+    try {
+#ifdef ONI_TEST_CUDA
+        const ContactPair pairs[4]{};
+        const TransitionRule rules[] = {table[0], table[0], table[0]};
+        CudaConduction device(3, cells, rules, 2, materials, cp, pairs, table);
+        device.advance_local_checked(schedule);
+#else
+        FaultKey first = no_fault;
+        std::uint32_t marks[3]{};
+        unsigned slot = 0;
+        for (const auto r : schedule) {
+            ++slot;
+            ConductionCell out[3]{};
+            for (unsigned i = 3; i-- > 0;) {
+                conduct_local_cell(cells, out, materials, cp, table, 2, 3, r, i, marks, slot);
+                first = std::min(first, batch_fault(slot, i, out[i], materials[i]));
+            }
+            std::copy_n(out, 3, cells);
+        }
+        check_batch_result(first, 3);
+#endif
+    } catch (const std::runtime_error& error) {
+        if (std::string_view(error.what()) != expected) throw;
+        std::cout << "expected_fault " << expected << '\n';
+        return;
+    }
+    throw std::runtime_error("missed batch capacity overflow");
+}
+
 void check_insulation() {
     using namespace oni_flux;
     ContactMaterial a{1.37f, {1, 0.73f, 1}, 3, 0};
@@ -424,7 +477,8 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
 #ifdef ONI_TEST_CUDA
         CudaConduction queued(width, batched, rules, std::size(table), batch_materials,
                               specific_heat, pairs, by_element);
-        queued.advance_local(schedule);
+        if (insulated) queued.advance_local_checked(schedule);
+        else queued.advance_local(schedule);
         queued.download(batched);
         queued.download_materials(batch_materials);
 #else
@@ -432,7 +486,8 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
         auto batch_rules = rules;
         std::vector<std::uint32_t> stamps(count);
         std::uint32_t batch = 0;
-        for (auto r : schedule) {
+        for (std::size_t slot = 1; slot <= schedule.size(); ++slot) {
+            const auto r = schedule[slot - 1];
             if (r.x0 == r.x1 || r.y0 == r.y1) continue;
             ++batch;
             for (std::size_t i = 0; i < count; ++i)
@@ -448,6 +503,10 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
                 }
             }
             batched.swap(out);
+            if (insulated) {
+                for (std::size_t i = 0; i < count; ++i)
+                    check_batch_result(batch_fault(slot, i, batched[i], batch_materials[i]), width);
+            }
         }
 #endif
     }
@@ -840,6 +899,7 @@ int main(int argc, char** argv) {
         ordered_region(limit, strict);
         check_contact_ownership();
         check_insulation();
+        check_batch_faults();
         coupled_candidate(limit, strict, false);
         coupled_candidate(limit, strict, true);
         coupled_candidate(limit, strict, true, true);
