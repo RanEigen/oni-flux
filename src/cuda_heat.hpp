@@ -46,6 +46,8 @@ public:
     CudaConduction& operator=(const CudaConduction&) = delete;
     void advance();
     void advance(ConductionRegion region);
+    // No intermediate readback or event publication. Requires a closed local table.
+    void advance_local(std::span<const ConductionRegion> schedule);
     // Commit only after the host has checked all hits and prepared the contact updates.
     void commit_local_hits(std::span<const ConductionPatch> patches);
     void download(std::span<ConductionCell> output) const;
@@ -68,6 +70,8 @@ private:
     unsigned pending_ = 0;
     std::uint32_t* marks_ = nullptr;
     std::uint32_t batch_ = 0;
+    bool local_only_ = false;
+    void begin_batch();
 };
 
 } // namespace oni_flux

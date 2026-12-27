@@ -127,6 +127,29 @@ __global__ void scatter_contacts(ConductionCell* current, TransitionRule* rules,
     apply_conduction_patch(current, rules, patches[i]);
 }
 
+__global__ void conduct_local(const ConductionCell* input, ConductionCell* output,
+                              ResidentMaterial* materials, const float* specific_heat,
+                              const TransitionRule* table, std::uint32_t elements,
+                              std::size_t width, std::size_t size, ConductionRegion region,
+                              std::uint32_t* marks, std::uint32_t batch) {
+    const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < size) conduct_local_cell(input, output, materials, specific_heat, table, elements,
+                                     width, region, i, marks, batch);
+}
+
+__global__ void rebuild_marked(ConductionCell* cells, const ResidentMaterial* materials,
+                               TransitionRule* rules, const TransitionRule* table,
+                               const ContactPair* pairs, std::size_t elements, std::size_t width,
+                               std::size_t size, ConductionRegion region,
+                               const std::uint32_t* marks, std::uint32_t batch) {
+    const auto j = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const auto columns = region.x1 - region.x0;
+    if (j >= columns * (region.y1 - region.y0)) return;
+    const auto i = (region.y0 + j / columns) * width + region.x0 + j % columns;
+    if (marks[i] == batch)
+        rebuild_hit_contacts(cells, materials, rules, table, pairs, elements, width, size, i, marks, batch);
+}
+
 __global__ void conduct_region(const ConductionCell* input, ConductionCell* output,
                                std::size_t width, std::size_t size, ConductionRegion region) {
     const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -150,6 +173,7 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
         (rules.empty() || materials.size() != size_ || specific_heat.size() != elements))
         throw std::invalid_argument("invalid resident material dimensions");
     if (!pairs.empty() || !by_element.empty()) validate_pair_table(materials, elements, pairs, by_element);
+    local_only_ = !pairs.empty() && can_batch_local(materials, by_element);
     try {
         check(cudaMalloc(&current_, initial.size_bytes()), "allocate conduction input");
         check(cudaMalloc(&next_, initial.size_bytes()), "allocate conduction output");
@@ -245,6 +269,33 @@ std::vector<TransitionHit> CudaConduction::scan(ConductionRegion region) {
     return result;
 }
 
+void CudaConduction::begin_batch() {
+    if (batch_ == UINT32_MAX) batch_ = 0;
+    if (!batch_) check(cudaMemsetAsync(marks_, 0, size_ * sizeof(*marks_)), "reset phase marks");
+    ++batch_;
+}
+
+void CudaConduction::advance_local(std::span<const ConductionRegion> schedule) {
+    if (!local_only_) throw std::logic_error("local batch requires event-free resident materials");
+    for (const auto region : schedule)
+        if (!region.valid(width_, size_ / width_)) throw std::invalid_argument("invalid batch region");
+    pending_ = 0;
+    const auto blocks = static_cast<unsigned>((size_ + 255) / 256);
+    for (const auto region : schedule) {
+        const auto area = (region.x1 - region.x0) * (region.y1 - region.y0);
+        if (!area) continue;
+        begin_batch();
+        conduct_local<<<blocks, 256>>>(current_, next_, materials_, specific_heat_, by_element_,
+                                       elements_, width_, size_, region, marks_, batch_);
+        check(cudaGetLastError(), "launch local conduction");
+        const auto active = static_cast<unsigned>((area + 255) / 256);
+        rebuild_marked<<<active, 256>>>(next_, materials_, rules_, by_element_, pairs_, elements_,
+                                        width_, size_, region, marks_, batch_);
+        check(cudaGetLastError(), "launch marked contacts");
+        std::swap(current_, next_);
+    }
+}
+
 void CudaConduction::commit_local_hits(std::span<const ConductionPatch> patches) {
     if (!pending_ && patches.empty()) return;
     if (!materials_ || !pending_)
@@ -264,11 +315,7 @@ void CudaConduction::commit_local_hits(std::span<const ConductionPatch> patches)
     // Same stream as scan. Each cell appears at most once in the resident hit list.
     const auto phase_blocks = static_cast<unsigned>((static_cast<std::size_t>(pending_) + 255) / 256);
     // Zero is reserved for untouched cells. Clear only initially and on wrap.
-    if (marks_) {
-        if (batch_ == UINT32_MAX) batch_ = 0;
-        if (!batch_) check(cudaMemset(marks_, 0, size_ * sizeof(*marks_)), "reset phase marks");
-        ++batch_;
-    }
+    if (marks_) begin_batch();
     const auto count = pending_;
     update_local_phases<<<phase_blocks, 256>>>(current_, materials_, specific_heat_, hits_,
                                                count, marks_, batch_);

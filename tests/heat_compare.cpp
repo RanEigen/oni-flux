@@ -381,7 +381,7 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
     auto candidate = cpu;
     auto materials = state;
     std::vector<ResidentMaterial> resident;
-    for (auto cell : state) resident.push_back({cell.mass, cell.element, cell.insulation});
+    for (auto cell : state) resident.push_back({cell.mass, cell.element, cell.insulation, cell.notify_melt});
     const float specific_heat[] = {table[0].specific_heat, table[1].specific_heat};
     const auto make_rule = [&](PhaseCell cell) {
         const auto& m = table[cell.element];
@@ -399,11 +399,57 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
     std::vector<TransitionRule> by_element;
     if (lookup) {
         for (const auto& a : table) {
-            by_element.push_back({a.low, a.high, a.lower, a.higher, false});
+            const bool local = (a.lower == 0xffff || a.local_cooling) &&
+                               (a.higher == 0xffff || a.local_heating);
+            by_element.push_back({a.low, a.high, a.lower, a.higher, false, local});
             for (const auto& b : table)
                 pairs.push_back(make_contact_pair(a.contact, b.contact));
         }
         validate_pair_table(resident, std::size(table), pairs, by_element);
+    }
+    auto batched = candidate;
+    auto batch_materials = resident;
+    if (lookup) {
+        if (!can_batch_local(resident, by_element)) throw std::runtime_error("local batch rejected");
+        auto unsafe = by_element;
+        unsafe[0].local_only = false;
+        batch_materials[0].notify_melt = true;
+        if (can_batch_local(resident, unsafe) || can_batch_local(batch_materials, by_element))
+            throw std::runtime_error("eventful batch accepted");
+        batch_materials = resident;
+        std::vector<ConductionRegion> schedule;
+        for (unsigned step = 0; step < 64; ++step)
+            for (auto r : regions) schedule.push_back(r);
+        schedule.insert(schedule.begin() + 1, ConductionRegion{2, 0, 2, 1});
+#ifdef ONI_TEST_CUDA
+        CudaConduction queued(width, batched, rules, std::size(table), batch_materials,
+                              specific_heat, pairs, by_element);
+        queued.advance_local(schedule);
+        queued.download(batched);
+        queued.download_materials(batch_materials);
+#else
+        auto out = batched;
+        auto batch_rules = rules;
+        std::vector<std::uint32_t> stamps(count);
+        std::uint32_t batch = 0;
+        for (auto r : schedule) {
+            if (r.x0 == r.x1 || r.y0 == r.y1) continue;
+            ++batch;
+            for (std::size_t i = 0; i < count; ++i)
+                conduct_local_cell(batched.data(), out.data(), batch_materials.data(), specific_heat,
+                                   by_element.data(), std::size(table), width, r, i, stamps.data(), batch);
+            for (auto y = r.y0; y < r.y1; ++y) {
+                for (auto x = r.x0; x < r.x1; ++x) {
+                    const auto i = y * width + x;
+                    if (stamps[i] == batch)
+                        rebuild_hit_contacts(out.data(), batch_materials.data(), batch_rules.data(),
+                                             by_element.data(), pairs.data(), std::size(table), width,
+                                             count, i, stamps.data(), batch);
+                }
+            }
+            batched.swap(out);
+        }
+#endif
     }
 #ifdef ONI_TEST_CUDA
     CudaConduction device(width, candidate, rules, std::size(table), resident, specific_heat, pairs, by_element);
@@ -516,6 +562,25 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
             }
             if (fail) throw std::runtime_error("coupled temperature mismatch");
         }
+    }
+    if (lookup) {
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto bits = [](float v) { return std::bit_cast<std::uint32_t>(v); };
+            const auto& a = batched[i];
+            const auto& b = candidate[i];
+            const auto field = bits(a.temperature) != bits(b.temperature) ? "temperature"
+                             : bits(a.capacity) != bits(b.capacity) ? "capacity"
+                             : bits(a.right) != bits(b.right) ? "right"
+                             : bits(a.above) != bits(b.above) ? "above"
+                             : batch_materials[i].element != resident[i].element ? "element"
+                             : batch_materials[i].insulation != resident[i].insulation ? "insulation"
+                             : bits(batch_materials[i].mass) != bits(resident[i].mass) ? "mass" : nullptr;
+            if (field) {
+                std::cout << "batch_final cell=(" << i % width << ',' << i / width << ") field=" << field << '\n';
+                throw std::runtime_error("queued and checked trajectories disagree");
+            }
+        }
+        std::cout << "batch_final_bits=1 ";
     }
     if (events != (insulated ? 249 : 421) || records != (lookup ? 0 : 1022) || uploads != (lookup ? 0 : 104))
         throw std::runtime_error("missing coupled patch coverage");

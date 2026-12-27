@@ -17,6 +17,7 @@ struct ResidentMaterial {
     float mass;
     std::uint16_t element;
     std::uint8_t insulation = 255;
+    bool notify_melt = false;
 };
 
 // Only for unique, host-approved hits with no products, drops or notifications.
@@ -30,6 +31,41 @@ inline void apply_local_hit(ConductionCell* cells, ResidentMaterial* materials,
     material.element = hit.choice.target;
     cell.temperature += hit.choice.branch == Transition::heating ? -1.5f : 1.5f;
     cell.capacity = material.mass * specific_heat[material.element];
+}
+
+inline bool can_batch_local(std::span<const ResidentMaterial> cells,
+                            std::span<const TransitionRule> table) {
+    if (cells.empty() || table.empty()) return false;
+    for (const auto& cell : cells)
+        if (cell.notify_melt || cell.element >= table.size()) return false;
+    for (const auto& rule : table)
+        if (!rule.local_only ||
+            (rule.lower != 0xffff && (rule.lower >= table.size() || !std::isfinite(rule.low))) ||
+            (rule.higher != 0xffff && (rule.higher >= table.size() || !std::isfinite(rule.high))))
+            return false;
+    return true;
+}
+
+// Only conduction reads neighbours, exclusively from the old snapshot.
+// A separate pass must follow before the next rectangle can see new contacts.
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+inline void conduct_local_cell(const ConductionCell* input, ConductionCell* output,
+                               ResidentMaterial* materials, const float* specific_heat,
+                               const TransitionRule* table, std::uint32_t elements,
+                               std::size_t width, ConductionRegion region, std::size_t i,
+                               std::uint32_t* marks, std::uint32_t batch) {
+    output[i] = input[i];
+    const auto x = i % width, y = i / width;
+    if (x < region.x0 || x >= region.x1 || y < region.y0 || y >= region.y1) return;
+    output[i].temperature = ordered_conduction_cell(input, i, width, region);
+    auto rule = table[materials[i].element];
+    rule.occupied = materials[i].mass > 0;
+    const auto choice = transition_choice(rule, output[i].temperature, elements);
+    if (choice.branch == Transition::none) return;
+    apply_local_hit(output, materials, specific_heat, {static_cast<std::uint32_t>(i), choice});
+    marks[i] = batch;
 }
 
 // Keep the host-rounded log/exp path for a bare contact. For insulated edges

@@ -10,6 +10,7 @@ struct TransitionRule {
     float low, high;
     std::uint16_t lower, higher;
     bool occupied;
+    bool local_only = false; // Explicitly verified for both enabled directions.
 };
 
 enum class Transition { none, heating, cooling };
