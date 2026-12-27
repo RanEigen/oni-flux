@@ -288,6 +288,47 @@ void transition_scan(double limit, bool strict) {
         throw std::runtime_error("unexpected transition hit count");
 }
 
+// Run each writer in isolation so duplicate stores cannot hide behind equal values.
+void check_contact_ownership() {
+    using namespace oni_flux;
+    constexpr float pairs[] = {1, 2, 3, 4}; // Deliberately asymmetric to check index order.
+    constexpr TransitionRule table[] = {{0, 300, 0xffff, 1, true}, {300, 0, 0, 0xffff, true}};
+    for (unsigned mask = 0; mask < 512; ++mask) {
+        ResidentMaterial materials[9]{};
+        std::uint32_t marks[9]{};
+        unsigned right[9]{}, above[9]{};
+        for (unsigned i = 0; i < 9; ++i) {
+            materials[i] = {1, static_cast<std::uint16_t>(i % 2)};
+            marks[i] = mask & (1u << i) ? 7 : 6;
+        }
+        for (unsigned i = 0; i < 9; ++i) {
+            if (marks[i] != 7) continue;
+            ConductionCell cells[9]{};
+            TransitionRule rules[9]{};
+            for (auto& c : cells) c = {300, 1, -1, -1};
+            rebuild_hit_contacts(cells, materials, rules, table, pairs, 2, 3, 9, i, marks, 7);
+            for (unsigned j = 0; j < 9; ++j) {
+                if (rules[j].occupied != (j == i)) throw std::runtime_error("wrong rule owner");
+                if (cells[j].right != -1) {
+                    ++right[j];
+                    if (cells[j].right != (j % 3 == 2 ? 0 : pairs[1 + j % 2]))
+                        throw std::runtime_error("wrong horizontal contact");
+                }
+                if (cells[j].above != -1) {
+                    ++above[j];
+                    if (cells[j].above != (j >= 6 ? 0 : pairs[1 + j % 2]))
+                        throw std::runtime_error("wrong vertical contact");
+                }
+            }
+        }
+        for (unsigned i = 0; i < 9; ++i) {
+            const bool x = marks[i] == 7 || (i % 3 != 2 && marks[i + 1] == 7);
+            const bool y = marks[i] == 7 || (i < 6 && marks[i + 3] == 7);
+            if (right[i] != x || above[i] != y) throw std::runtime_error("missing or duplicate contact");
+        }
+    }
+}
+
 void coupled_candidate(double limit, bool strict, bool lookup) {
     using namespace oni_flux;
     const auto rejects = [](std::size_t first, std::size_t second) {
@@ -354,6 +395,8 @@ void coupled_candidate(double limit, bool strict, bool lookup) {
     }
 #ifdef ONI_TEST_CUDA
     CudaConduction device(width, candidate, rules, std::size(table), resident, specific_heat, pairs, by_element);
+#else
+    std::vector<std::uint32_t> marks(count);
 #endif
     std::size_t events = 0, records = 0, uploads = 0;
     bool first_bits = true;
@@ -427,10 +470,11 @@ void coupled_candidate(double limit, bool strict, bool lookup) {
         validate_patches(patches, count);
         for (const auto& hit : hits) apply_local_hit(candidate.data(), resident.data(), specific_heat, hit);
         if (lookup && !hits.empty()) {
-            // Reverse traversal also checks that no edge needs the neighbour's new edge.
-            for (std::size_t i = count; i-- > 0;)
-                rebuild_local_cell(candidate.data(), resident.data(), rules.data(), by_element.data(),
-                                   pairs.data(), std::size(table), width, count, i);
+            const auto batch = pass + 1;
+            for (const auto& hit : hits) marks[hit.cell] = batch;
+            for (auto it = hits.rbegin(); it != hits.rend(); ++it)
+                rebuild_hit_contacts(candidate.data(), resident.data(), rules.data(), by_element.data(),
+                                     pairs.data(), std::size(table), width, count, it->cell, marks.data(), batch);
         }
         for (const auto& patch : patches) apply_conduction_patch(candidate.data(), rules.data(), patch);
 #endif
@@ -716,6 +760,7 @@ int main(int argc, char** argv) {
         std::cout << "interface=harmonic\n";
         synthetic(31, 17, 10000, limit, strict, true);
         ordered_region(limit, strict);
+        check_contact_ownership();
         coupled_candidate(limit, strict, false);
         coupled_candidate(limit, strict, true);
         transition_scan(limit, strict);

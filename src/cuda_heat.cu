@@ -101,17 +101,22 @@ __global__ void scan_transitions(const ConductionCell* cells, const TransitionRu
 
 __global__ void update_local_phases(ConductionCell* cells, ResidentMaterial* materials,
                                     const float* specific_heat, const TransitionHit* hits,
-                                    unsigned count) {
+                                    unsigned count, std::uint32_t* marks, std::uint32_t batch) {
     const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < count) apply_local_hit(cells, materials, specific_heat, hits[i]);
+    if (i >= count) return;
+    apply_local_hit(cells, materials, specific_heat, hits[i]);
+    if (marks) marks[hits[i].cell] = batch;
 }
 
-__global__ void rebuild_local_grid(ConductionCell* cells, const ResidentMaterial* materials,
-                                   TransitionRule* rules, const TransitionRule* by_element,
-                                   const float* pairs, std::size_t elements, std::size_t width,
-                                   std::size_t size) {
+__global__ void rebuild_changed_contacts(ConductionCell* cells, const ResidentMaterial* materials,
+                                         TransitionRule* rules, const TransitionRule* by_element,
+                                         const float* pairs, std::size_t elements, std::size_t width,
+                                         std::size_t size, const TransitionHit* hits, unsigned count,
+                                         const std::uint32_t* marks, std::uint32_t batch) {
     const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < size) rebuild_local_cell(cells, materials, rules, by_element, pairs, elements, width, size, i);
+    if (i < count)
+        rebuild_hit_contacts(cells, materials, rules, by_element, pairs, elements, width,
+                             size, hits[i].cell, marks, batch);
 }
 
 __global__ void scatter_contacts(ConductionCell* current, TransitionRule* rules,
@@ -151,6 +156,7 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
         check(cudaMemcpy(current_, initial.data(), initial.size_bytes(), cudaMemcpyHostToDevice),
               "upload conduction grid");
         if (!pairs.empty()) {
+            check(cudaMalloc(&marks_, size_ * sizeof(*marks_)), "allocate phase marks");
             check(cudaMalloc(&pairs_, pairs.size_bytes()), "allocate pair table");
             check(cudaMalloc(&by_element_, by_element.size_bytes()), "allocate element rules");
             check(cudaMemcpy(pairs_, pairs.data(), pairs.size_bytes(), cudaMemcpyHostToDevice),
@@ -174,6 +180,7 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
                   "upload transition rules");
         }
     } catch (...) {
+        cudaFree(marks_);
         cudaFree(pairs_);
         cudaFree(by_element_);
         cudaFree(materials_);
@@ -188,6 +195,7 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
 }
 
 CudaConduction::~CudaConduction() {
+    cudaFree(marks_);
     cudaFree(pairs_);
     cudaFree(by_element_);
     cudaFree(materials_);
@@ -255,13 +263,21 @@ void CudaConduction::commit_local_hits(std::span<const ConductionPatch> patches)
               "upload conduction patches");
     // Same stream as scan. Each cell appears at most once in the resident hit list.
     const auto phase_blocks = static_cast<unsigned>((static_cast<std::size_t>(pending_) + 255) / 256);
-    update_local_phases<<<phase_blocks, 256>>>(current_, materials_, specific_heat_, hits_, pending_);
+    // Zero is reserved for untouched cells. Clear only initially and on wrap.
+    if (marks_) {
+        if (batch_ == UINT32_MAX) batch_ = 0;
+        if (!batch_) check(cudaMemset(marks_, 0, size_ * sizeof(*marks_)), "reset phase marks");
+        ++batch_;
+    }
+    const auto count = pending_;
+    update_local_phases<<<phase_blocks, 256>>>(current_, materials_, specific_heat_, hits_,
+                                               count, marks_, batch_);
     pending_ = 0;
     check(cudaGetLastError(), "launch local phase changes");
     if (pairs_) {
-        const auto blocks = static_cast<unsigned>((size_ + 255) / 256);
-        rebuild_local_grid<<<blocks, 256>>>(current_, materials_, rules_, by_element_,
-                                            pairs_, elements_, width_, size_);
+        rebuild_changed_contacts<<<phase_blocks, 256>>>(current_, materials_, rules_, by_element_,
+                                                        pairs_, elements_, width_, size_, hits_,
+                                                        count, marks_, batch_);
         check(cudaGetLastError(), "launch resident contact rebuild");
         return;
     }

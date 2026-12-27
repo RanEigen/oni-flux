@@ -66,6 +66,8 @@ private:
     float* pairs_ = nullptr;
     TransitionRule* by_element_ = nullptr;
     unsigned pending_ = 0;
+    std::uint32_t* marks_ = nullptr;
+    std::uint32_t batch_ = 0;
 };
 
 } // namespace oni_flux

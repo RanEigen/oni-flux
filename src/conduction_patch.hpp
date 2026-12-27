@@ -63,6 +63,28 @@ inline void rebuild_local_cell(ConductionCell* cells, const ResidentMaterial* ma
         ? row[materials[i + width].element] : 0.f;
 }
 
+// Each hit owns its right and upper contacts. Only take over an incoming
+// contact if its normal owner did not change in this batch. The preceding
+// phase kernel has finished writing every element, capacity and batch mark.
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+inline void rebuild_hit_contacts(ConductionCell* cells, const ResidentMaterial* materials,
+                                 TransitionRule* rules, const TransitionRule* by_element,
+                                 const float* pairs, std::size_t elements, std::size_t width,
+                                 std::size_t size, std::size_t i,
+                                 const std::uint32_t* marks, std::uint32_t batch) {
+    rebuild_local_cell(cells, materials, rules, by_element, pairs, elements, width, size, i);
+    if (i % width && marks[i - 1] != batch) {
+        cells[i - 1].right = cells[i - 1].capacity && cells[i].capacity
+            ? pairs[materials[i - 1].element * elements + materials[i].element] : 0.f;
+    }
+    if (i >= width && marks[i - width] != batch) {
+        cells[i - width].above = cells[i - width].capacity && cells[i].capacity
+            ? pairs[materials[i - width].element * elements + materials[i].element] : 0.f;
+    }
+}
+
 struct ConductionPatch {
     std::size_t index;
     float right, above;
