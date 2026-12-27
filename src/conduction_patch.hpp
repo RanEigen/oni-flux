@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ordered_conduction.hpp"
+#include "conduction_contacts.hpp"
 #include "transition_probe.hpp"
 
 #include <bit>
@@ -31,36 +32,68 @@ inline void apply_local_hit(ConductionCell* cells, ResidentMaterial* materials,
     cell.capacity = material.mass * specific_heat[material.element];
 }
 
+// Keep the host-rounded log/exp path for a bare contact. For insulated edges
+// the minimum must be taken before multiplying by the surface factors.
+struct ContactPair {
+    float bare, first, second, surface;
+};
+
+inline ContactPair make_contact_pair(ContactMaterial a, ContactMaterial b) {
+    const auto valid = [](float x) { return std::isfinite(x) && x >= 0; };
+    if (a.phase > 3 || b.phase > 3 || !valid(a.conductivity) || !valid(b.conductivity))
+        throw std::invalid_argument("invalid contact pair");
+    if (!a.conductivity || !b.conductivity) return {};
+    a.insulation = b.insulation = 255;
+    const float left = b.phase ? a.surface[b.phase - 1] : 1.f;
+    const float right = a.phase ? b.surface[a.phase - 1] : 1.f;
+    if (!valid(left) || !valid(right) || !valid(left * right))
+        throw std::invalid_argument("invalid contact surface");
+    return {detail::contact_factor(a, b), a.conductivity, b.conductivity, left * right};
+}
+
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+inline float resident_contact(const ContactPair* pairs, std::size_t elements,
+                              const ResidentMaterial& a, const ResidentMaterial& b) {
+    const auto& pair = pairs[a.element * elements + b.element];
+    if (a.insulation == 255 && b.insulation == 255) return pair.bare;
+    const float x = a.insulation, y = b.insulation;
+    const float first = (x * x * (1.f / 65025.f)) * pair.first;
+    const float second = (y * y * (1.f / 65025.f)) * pair.second;
+    return (second < first ? second : first) * pair.surface;
+}
+
 inline void validate_pair_table(std::span<const ResidentMaterial> materials, std::size_t elements,
-                                std::span<const float> pairs, std::span<const TransitionRule> by_element) {
+                                std::span<const ContactPair> pairs, std::span<const TransitionRule> by_element) {
     if (materials.empty() || !elements || elements > 65535 || by_element.size() != elements ||
         pairs.size() != elements * elements)
         throw std::invalid_argument("invalid resident pair table");
     for (const auto& m : materials)
-        if (m.element >= elements || m.insulation != 255)
-            throw std::invalid_argument("pair lookup requires valid uninsulated materials");
-    for (float k : pairs)
-        if (!std::isfinite(k) || k < 0) throw std::invalid_argument("invalid resident conductance");
+        if (m.element >= elements)
+            throw std::invalid_argument("pair lookup requires valid material indices");
+    for (const auto& p : pairs)
+        for (float k : {p.bare, p.first, p.second, p.surface})
+            if (!std::isfinite(k) || k < 0) throw std::invalid_argument("invalid resident conductance");
 }
 
-// Uninsulated, fixed material table. Each worker writes only its own outgoing
+// Fixed material table. Each worker writes only its own outgoing
 // contacts and rule. All temperature/capacity and element writes precede this pass.
 #if defined(__CUDACC__)
 __host__ __device__
 #endif
 inline void rebuild_local_cell(ConductionCell* cells, const ResidentMaterial* materials,
                                TransitionRule* rules, const TransitionRule* by_element,
-                               const float* pairs, std::size_t elements, std::size_t width,
+                               const ContactPair* pairs, std::size_t elements, std::size_t width,
                                std::size_t size, std::size_t i) {
     const auto& material = materials[i];
-    const auto* row = pairs + material.element * elements;
     rules[i] = by_element[material.element];
     rules[i].occupied = material.mass > 0;
     auto& cell = cells[i];
     cell.right = cell.capacity && i % width + 1 < width && cells[i + 1].capacity
-        ? row[materials[i + 1].element] : 0.f;
+        ? resident_contact(pairs, elements, material, materials[i + 1]) : 0.f;
     cell.above = cell.capacity && i < size - width && cells[i + width].capacity
-        ? row[materials[i + width].element] : 0.f;
+        ? resident_contact(pairs, elements, material, materials[i + width]) : 0.f;
 }
 
 // Each hit owns its right and upper contacts. Only take over an incoming
@@ -71,17 +104,17 @@ __host__ __device__
 #endif
 inline void rebuild_hit_contacts(ConductionCell* cells, const ResidentMaterial* materials,
                                  TransitionRule* rules, const TransitionRule* by_element,
-                                 const float* pairs, std::size_t elements, std::size_t width,
+                                 const ContactPair* pairs, std::size_t elements, std::size_t width,
                                  std::size_t size, std::size_t i,
                                  const std::uint32_t* marks, std::uint32_t batch) {
     rebuild_local_cell(cells, materials, rules, by_element, pairs, elements, width, size, i);
     if (i % width && marks[i - 1] != batch) {
         cells[i - 1].right = cells[i - 1].capacity && cells[i].capacity
-            ? pairs[materials[i - 1].element * elements + materials[i].element] : 0.f;
+            ? resident_contact(pairs, elements, materials[i - 1], materials[i]) : 0.f;
     }
     if (i >= width && marks[i - width] != batch) {
         cells[i - width].above = cells[i - width].capacity && cells[i].capacity
-            ? pairs[materials[i - width].element * elements + materials[i].element] : 0.f;
+            ? resident_contact(pairs, elements, materials[i - width], materials[i]) : 0.f;
     }
 }
 

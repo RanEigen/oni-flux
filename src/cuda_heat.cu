@@ -110,7 +110,7 @@ __global__ void update_local_phases(ConductionCell* cells, ResidentMaterial* mat
 
 __global__ void rebuild_changed_contacts(ConductionCell* cells, const ResidentMaterial* materials,
                                          TransitionRule* rules, const TransitionRule* by_element,
-                                         const float* pairs, std::size_t elements, std::size_t width,
+                                         const ContactPair* pairs, std::size_t elements, std::size_t width,
                                          std::size_t size, const TransitionHit* hits, unsigned count,
                                          const std::uint32_t* marks, std::uint32_t batch) {
     const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -139,7 +139,7 @@ __global__ void conduct_region(const ConductionCell* input, ConductionCell* outp
 CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell> initial,
                                std::span<const TransitionRule> rules, std::uint32_t elements,
                                std::span<const ResidentMaterial> materials,
-                               std::span<const float> specific_heat, std::span<const float> pairs,
+                               std::span<const float> specific_heat, std::span<const ContactPair> pairs,
                                std::span<const TransitionRule> by_element)
     : width_(width), size_(initial.size()), elements_(elements) {
     if (width == 0 || size_ == 0 || size_ % width || size_ > 256ULL * 2147483647ULL)

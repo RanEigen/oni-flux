@@ -291,7 +291,7 @@ void transition_scan(double limit, bool strict) {
 // Run each writer in isolation so duplicate stores cannot hide behind equal values.
 void check_contact_ownership() {
     using namespace oni_flux;
-    constexpr float pairs[] = {1, 2, 3, 4}; // Deliberately asymmetric to check index order.
+    constexpr ContactPair pairs[] = {{1, 0, 0, 0}, {2, 0, 0, 0}, {3, 0, 0, 0}, {4, 0, 0, 0}}; // Deliberately asymmetric to check index order.
     constexpr TransitionRule table[] = {{0, 300, 0xffff, 1, true}, {300, 0, 0, 0xffff, true}};
     for (unsigned mask = 0; mask < 512; ++mask) {
         ResidentMaterial materials[9]{};
@@ -311,12 +311,12 @@ void check_contact_ownership() {
                 if (rules[j].occupied != (j == i)) throw std::runtime_error("wrong rule owner");
                 if (cells[j].right != -1) {
                     ++right[j];
-                    if (cells[j].right != (j % 3 == 2 ? 0 : pairs[1 + j % 2]))
+                    if (cells[j].right != (j % 3 == 2 ? 0 : pairs[1 + j % 2].bare))
                         throw std::runtime_error("wrong horizontal contact");
                 }
                 if (cells[j].above != -1) {
                     ++above[j];
-                    if (cells[j].above != (j >= 6 ? 0 : pairs[1 + j % 2]))
+                    if (cells[j].above != (j >= 6 ? 0 : pairs[1 + j % 2].bare))
                         throw std::runtime_error("wrong vertical contact");
                 }
             }
@@ -329,7 +329,26 @@ void check_contact_ownership() {
     }
 }
 
-void coupled_candidate(double limit, bool strict, bool lookup) {
+void check_insulation() {
+    using namespace oni_flux;
+    ContactMaterial a{1.37f, {1, 0.73f, 1}, 3, 0};
+    ContactMaterial b{4.29f, {1, 1, 1.18f}, 2, 0};
+    const ContactPair pairs[] = {{}, make_contact_pair(a, b), make_contact_pair(b, a), {}};
+    for (unsigned x = 0; x < 256; ++x) {
+        for (unsigned y = 0; y < 256; ++y) {
+            a.insulation = static_cast<std::uint8_t>(x);
+            b.insulation = static_cast<std::uint8_t>(y);
+            const ResidentMaterial left{1, 0, a.insulation}, right{1, 1, b.insulation};
+            const auto bits = [](float f) { return std::bit_cast<std::uint32_t>(f); };
+            const auto expected = bits(detail::contact_factor(a, b));
+            if (bits(resident_contact(pairs, 2, left, right)) != expected ||
+                bits(resident_contact(pairs, 2, right, left)) != expected)
+                throw std::runtime_error("insulation mismatch " + std::to_string(x) + "," + std::to_string(y));
+        }
+    }
+}
+
+void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = false) {
     using namespace oni_flux;
     const auto rejects = [](std::size_t first, std::size_t second) {
         const ConductionPatch invalid[] = {{first, 0, 0, {}}, {second, 0, 0, {}}};
@@ -354,6 +373,7 @@ void coupled_candidate(double limit, bool strict, bool lookup) {
     std::vector<ConductionCell> cpu(count);
     for (std::size_t i = 0; i < count; ++i) {
         state[i] = {(i % 13) * 0.25f, static_cast<std::uint16_t>(i % 2), 255, false};
+        if (insulated) state[i].insulation = static_cast<std::uint8_t>(i * 71);
         cpu[i].temperature = 240 + (i * 71 % 1200) / 10.f;
     }
     // Build the initial contacts without advancing any cell.
@@ -375,23 +395,15 @@ void coupled_candidate(double limit, bool strict, bool lookup) {
     const auto test = conduction_patches(cpu, cpu, rules, updated);
     if (test.size() != 1 || test.front().index != 1 || test.front().rule.low != updated[1].low)
         throw std::runtime_error("missing rule-only patch");
-    std::vector<float> pairs;
+    std::vector<ContactPair> pairs;
     std::vector<TransitionRule> by_element;
     if (lookup) {
         for (const auto& a : table) {
             by_element.push_back({a.low, a.high, a.lower, a.higher, false});
             for (const auto& b : table)
-                pairs.push_back(oni_flux::detail::contact_factor(a.contact, b.contact));
+                pairs.push_back(make_contact_pair(a.contact, b.contact));
         }
         validate_pair_table(resident, std::size(table), pairs, by_element);
-        auto insulated = resident;
-        insulated[1].insulation = 254;
-        try {
-            validate_pair_table(insulated, std::size(table), pairs, by_element);
-            throw std::runtime_error("insulated grid accepted for uninsulated lookup");
-        } catch (const std::invalid_argument&) {
-            // Per-cell insulation requires the patch path.
-        }
     }
 #ifdef ONI_TEST_CUDA
     CudaConduction device(width, candidate, rules, std::size(table), resident, specific_heat, pairs, by_element);
@@ -505,9 +517,10 @@ void coupled_candidate(double limit, bool strict, bool lookup) {
             if (fail) throw std::runtime_error("coupled temperature mismatch");
         }
     }
-    if (events != 421 || records != (lookup ? 0 : 1022) || uploads != (lookup ? 0 : 104))
+    if (events != (insulated ? 249 : 421) || records != (lookup ? 0 : 1022) || uploads != (lookup ? 0 : 104))
         throw std::runtime_error("missing coupled patch coverage");
-    std::cout << (lookup ? "resident_regions=256 events=" : "coupled_regions=256 events=")
+    std::cout << (insulated ? "insulated_regions=256 events="
+                            : lookup ? "resident_regions=256 events=" : "coupled_regions=256 events=")
               << events << " nonempty_batches=" << uploads
               << " patch_records=" << records << " payload_bytes=" << records * sizeof(ConductionPatch) << '\n';
 }
@@ -761,8 +774,10 @@ int main(int argc, char** argv) {
         synthetic(31, 17, 10000, limit, strict, true);
         ordered_region(limit, strict);
         check_contact_ownership();
+        check_insulation();
         coupled_candidate(limit, strict, false);
         coupled_candidate(limit, strict, true);
+        coupled_candidate(limit, strict, true, true);
         transition_scan(limit, strict);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
