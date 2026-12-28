@@ -14,13 +14,19 @@ struct ConductionCell {
     float above;
 };
 
+// Nonnegative source and sink totals. Each writer needs its own ledger.
+struct ClampEnergy {
+    double added = 0;
+    double removed = 0;
+};
+
 namespace detail {
 
 #if defined(__CUDACC__)
 __host__ __device__
 #endif
 inline float apply_contact(const ConductionCell& self, const ConductionCell& other,
-                           float conductance, float live) {
+                           float conductance, float live, ClampEnergy* ledger) {
     const float gap = other.temperature - self.temperature;
     if (other.capacity == 0 || (gap > -1.0f && gap < 1.0f)) return live;
 
@@ -39,7 +45,13 @@ inline float apply_contact(const ConductionCell& self, const ConductionCell& oth
         if (warming ? target > equilibrium : target < equilibrium) target = equilibrium;
         live += static_cast<float>(target) - self.temperature;
     }
-    return live < 1 ? 1 : (live > 10000 ? 10000 : live);
+    const float bounded = live < 1 ? 1 : (live > 10000 ? 10000 : live);
+    if (ledger && bounded != live) {
+        const double change = (static_cast<double>(bounded) - live) * self.capacity;
+        if (change > 0) ledger->added += change;
+        else ledger->removed -= change;
+    }
+    return bounded;
 }
 
 } // namespace detail
@@ -59,7 +71,8 @@ struct ConductionRegion {
 __host__ __device__
 #endif
 inline float ordered_conduction_cell(const ConductionCell* cells, std::size_t i,
-                                     std::size_t width, ConductionRegion region) {
+                                     std::size_t width, ConductionRegion region,
+                                     ClampEnergy* ledger = nullptr) {
     const auto x = i % width, y = i / width;
     const auto& self = cells[i];
     float result = self.temperature;
@@ -68,13 +81,13 @@ inline float ordered_conduction_cell(const ConductionCell* cells, std::size_t i,
 
     // Incoming contacts from the previous row and column precede outgoing ones.
     if (y > region.y0)
-        result = detail::apply_contact(self, cells[i - width], cells[i - width].above, result);
+        result = detail::apply_contact(self, cells[i - width], cells[i - width].above, result, ledger);
     if (x > region.x0)
-        result = detail::apply_contact(self, cells[i - 1], cells[i - 1].right, result);
+        result = detail::apply_contact(self, cells[i - 1], cells[i - 1].right, result, ledger);
     if (x + 1 < region.x1)
-        result = detail::apply_contact(self, cells[i + 1], self.right, result);
+        result = detail::apply_contact(self, cells[i + 1], self.right, result, ledger);
     if (y + 1 < region.y1)
-        result = detail::apply_contact(self, cells[i + width], self.above, result);
+        result = detail::apply_contact(self, cells[i + width], self.above, result, ledger);
     return result;
 }
 

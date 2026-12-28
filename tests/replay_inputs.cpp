@@ -10,6 +10,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path directory = argv[1];
     const std::string_view kind = argv[2];
     const bool regional = kind == "captured_two_steps" || kind == "captured_regions" || kind == "captured_reverse";
+    const bool clamp = kind == "captured_clamp";
     std::vector<unsigned char> elements(168);
     std::uint32_t count = kind == "oversized_count" ? 65536 : 1;
     std::uint32_t vacuum = kind == "missing_vacuum" ? 0 : 758759285;
@@ -21,7 +22,7 @@ int main(int argc, char** argv) {
         const std::uint32_t second_id = 0x80000001u;
         std::memcpy(elements.data() + 168, &second_id, 4);
     }
-    if (regional || kind == "captured_heat" || kind == "captured_bad_heat") {
+    if (regional || clamp || kind == "captured_heat" || kind == "captured_bad_heat") {
         const float cp[] = {2, kind == "captured_bad_heat" ? 0.0f : 8.0f};
         std::memcpy(elements.data() + 4 + 12, cp, 4);
         std::memcpy(elements.data() + 168 + 12, cp + 1, 4);
@@ -69,9 +70,9 @@ int main(int argc, char** argv) {
         std::memcpy(cells.data() + 14 + 12, &first, 4);
         std::memcpy(cells.data() + 14 + 16 + 12, &second, 4);
     }
-    if (regional || kind == "captured_heat" || kind == "captured_bad_heat") {
-        const float pair[] = {300, 4, 400, 2};
-        cells[14 + 3] = 85;
+    if (regional || clamp || kind == "captured_heat" || kind == "captured_bad_heat") {
+        const float pair[] = {clamp ? 0.5f : 300.f, 4, clamp ? 10001.f : 400.f, 2};
+        cells[14 + 3] = clamp ? 0 : 85;
         cells[14 + 16 + 3] = 255;
         std::memcpy(cells.data() + 14 + 8, pair, 8);
         std::memcpy(cells.data() + 14 + 16 + 8, pair + 2, 8);

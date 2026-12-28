@@ -266,6 +266,7 @@ std::size_t run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>
         return value;
     };
     const long double initial = total(cells);
+    ClampEnergy clamps;
     const auto per_step = std::max<std::size_t>(1, regions.size());
     const std::size_t steps = regression ? 10000 : per_step * substeps;
     const auto original = regression || regions.empty() ? std::vector<ConductionCell>{} : cells;
@@ -296,7 +297,7 @@ std::size_t run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>
                                             : regions[(step - 1) % regions.size()];
         if (!region.valid(width, count / width)) throw std::invalid_argument("invalid conduction region");
         for (std::size_t i = 0; i < count; ++i)
-            next[i] = ordered_conduction_cell(cells.data(), i, width, region);
+            next[i] = ordered_conduction_cell(cells.data(), i, width, region, regression ? nullptr : &clamps);
         for (std::size_t i = 0; i < count; ++i) {
             if (!std::isfinite(next[i]) || next[i] < 0) throw std::runtime_error("invalid ordered temperature");
             if (!regression && step == steps) {
@@ -390,6 +391,11 @@ std::size_t run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>
             if (!regions.empty()) std::cout << "regions=" << regions.size() << ' ';
             std::cout << "ordered_region steps=" << substeps << " max_change_K=" << max_change
                       << " energy_delta=" << total(result) - initial << '\n';
+            const auto precision = std::cout.precision(std::numeric_limits<long double>::max_digits10);
+            std::cout << "cpu_clamp_added=" << clamps.added << " cpu_clamp_removed=" << clamps.removed
+                      << " cpu_energy_residual=" << (total(cells) - initial) - (clamps.added - clamps.removed)
+                      << " backend_energy_gap=" << total(result) - total(cells) << std::endl;
+            std::cout.precision(precision);
             return candidates;
         }
         peak = std::max(peak, std::abs(total(result) - initial) / initial);

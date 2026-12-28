@@ -98,3 +98,17 @@ foreach(case IN ITEMS captured_regions captured_reverse captured_two_steps)
         message(FATAL_ERROR "Multi-record input escaped the regional mode")
     endif()
 endforeach()
+
+# Zero conductance, but both temperatures are bounded on this active edge.
+file(REMOVE "${WORK}/check.json")
+execute_process(COMMAND "${WRITER}" "${WORK}" captured_clamp COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${VALIDATOR}" "${WORK}" "${WORK}/check.json" COMMAND_ERROR_IS_FATAL ANY)
+file(SHA256 "${WORK}/check.json" hash)
+foreach(mode IN ITEMS --ordered-frame --region-frame)
+    execute_process(COMMAND "${MATERIAL}" "${mode}" "${WORK}" "${hash}" "${abi}"
+        RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT result STREQUAL "0" OR NOT out MATCHES "energy_delta=-12[\r\n]"
+       OR NOT out MATCHES "cpu_clamp_added=4 cpu_clamp_removed=16 cpu_energy_residual=0 backend_energy_gap=0[\r\n]")
+        message(FATAL_ERROR "Incorrect clamp energy accounting: ${out} ${err}")
+    endif()
+endforeach()
