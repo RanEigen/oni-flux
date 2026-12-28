@@ -404,16 +404,45 @@ void check_transient_events() {
     ResidentMaterial material{1, 0};
     FaultKey first = no_fault;
     std::uint32_t mark = 0;
+    float intermediate = 0;
     for (unsigned slot = 2; slot <= 3; ++slot) {
         const auto old = cell;
         const auto choice = conduct_local_cell(&old, &cell, &material, cp, table, 2, 1,
                                                 schedule[slot - 1], 0, &mark, slot);
         if (event_fault(slot, 0, choice, expected, 2) != no_fault)
             throw std::runtime_error("wrong transient trajectory");
+        if (slot == 2) intermediate = cell.temperature;
         first = std::min(first, event_fault(slot, 0, choice, nullptr, 0));
     }
     if (cell.temperature != 305 || material.element != 0 || cell.capacity != 1)
         throw std::runtime_error("transient fixture did not reconverge");
+    // One ULP of injected error only at the intermediate temperature.
+    const float samples[] = {std::nextafter(303.5f, 304.f), 305};
+    const double gap = double(samples[0]) - 303.5;
+    const auto r = schedule[1];
+    const float zero = 0;
+    if (temperature_fault({samples, false, gap}, r, 2, 1, 0, intermediate) != no_fault ||
+        temperature_fault({samples, false, gap / 2}, r, 2, 1, 0, intermediate) == no_fault ||
+        temperature_fault({&zero, true, 0}, r, 2, 1, 0, -0.f) == no_fault ||
+        temperature_fault({&zero, false, 0}, r, 2, 1, 0, -0.f) != no_fault)
+        throw std::runtime_error("temperature comparison boundary");
+    try {
+        validate_temperatures({{samples, 1}, true, 0}, schedule, 1, 1);
+        throw std::runtime_error("short trace accepted");
+    } catch (const std::invalid_argument&) {}
+    try {
+#ifdef ONI_TEST_CUDA
+        const ContactPair pairs[4]{};
+        CudaConduction device(1, {&cell, 1}, {table, 1}, 2, {&material, 1}, cp, pairs, table);
+        device.compare_local_events(schedule, expected, TemperatureTrace{samples, true, 0});
+#else
+        check_batch_result(temperature_fault({samples, true, 0}, r, 2, 1, 0, intermediate), 1);
+#endif
+        throw std::runtime_error("missed transient temperature error");
+    } catch (const std::runtime_error& error) {
+        if (std::string_view(error.what()) != "batch slot=2 cell=(0,0) field=temperature_delta") throw;
+        std::cout << "expected_drift " << error.what() << '\n';
+    }
     try {
 #ifdef ONI_TEST_CUDA
         const ContactPair pairs[4]{};
@@ -525,23 +554,31 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
         auto oracle = cpu;
         auto oracle_state = state;
         std::vector<BatchEvent> trace;
+        std::vector<float> samples;
         for (std::size_t slot = 1; slot <= schedule.size(); ++slot) {
             const auto balance = advance_phase_region(width, schedule[slot - 1], table, oracle_state, oracle);
+            const auto r = schedule[slot - 1];
+            for (auto y = r.y0; y < r.y1; ++y)
+                for (auto x = r.x0; x < r.x1; ++x) samples.push_back(oracle[y * width + x].temperature);
             for (const auto& c : balance.changes)
                 trace.push_back({static_cast<std::uint32_t>(slot), static_cast<std::uint32_t>(c.cell),
                                  {c.branch, c.target}});
         }
         validate_events(trace, schedule, width, count, std::size(table));
+        const TemperatureTrace temperatures{samples, strict, limit};
+        validate_temperatures(temperatures, schedule, width, count / width);
+        std::cout << "reference_temperatures=" << samples.size() << std::endl;
 #ifdef ONI_TEST_CUDA
         CudaConduction queued(width, batched, rules, std::size(table), batch_materials,
                               specific_heat, pairs, by_element);
-        if (insulated) queued.compare_local_events(schedule, trace);
+        if (insulated) queued.compare_local_events(schedule, trace, temperatures);
         else queued.advance_local(schedule);
         queued.download(batched);
         queued.download_materials(batch_materials);
 #else
         auto out = batched;
         auto batch_rules = rules;
+        TemperatureView view{samples.data(), strict, limit};
         std::vector<std::uint32_t> stamps(count);
         std::uint32_t batch = 0;
         for (std::size_t slot = 1; slot <= schedule.size(); ++slot) {
@@ -552,6 +589,7 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
                 const auto choice = conduct_local_cell(batched.data(), out.data(), batch_materials.data(), specific_heat,
                                    by_element.data(), std::size(table), width, r, i, stamps.data(), batch);
                 check_batch_result(event_fault(slot, i, choice, trace.data(), trace.size()), width);
+                check_batch_result(temperature_fault(view, r, slot, width, i, out[i].temperature), width);
             }
             for (auto y = r.y0; y < r.y1; ++y) {
                 for (auto x = r.x0; x < r.x1; ++x) {
@@ -563,6 +601,7 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
                 }
             }
             batched.swap(out);
+            view.values += (r.x1 - r.x0) * (r.y1 - r.y0);
             if (insulated) {
                 for (std::size_t i = 0; i < count; ++i)
                     check_batch_result(batch_fault(slot, i, batched[i], batch_materials[i]), width);

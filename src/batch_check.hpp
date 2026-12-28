@@ -73,11 +73,62 @@ inline FaultKey event_fault(std::size_t slot, std::size_t cell, TransitionChoice
     return no_fault;
 }
 
+struct TemperatureTrace {
+    std::span<const float> values;
+    bool strict;
+    double limit;
+};
+
+inline void validate_temperatures(TemperatureTrace trace, std::span<const ConductionRegion> schedule,
+                                  std::size_t width, std::size_t height) {
+    if (!std::isfinite(trace.limit) || trace.limit < 0)
+        throw std::invalid_argument("invalid temperature tolerance");
+    auto remaining = trace.values.size();
+    for (const auto r : schedule) {
+        if (!r.valid(width, height)) throw std::invalid_argument("invalid temperature region");
+        const auto columns = r.x1 - r.x0, rows = r.y1 - r.y0;
+        if (columns && rows > remaining / columns)
+            throw std::invalid_argument("short temperature trace");
+        remaining -= rows * columns;
+    }
+    if (remaining) throw std::invalid_argument("extra temperature samples");
+    for (float t : trace.values)
+        if (!std::isfinite(t) || t < 0) throw std::invalid_argument("invalid reference temperature");
+}
+
+struct TemperatureView {
+    const float* values = nullptr;
+    bool strict = true;
+    double limit = 0;
+};
+
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+inline FaultKey temperature_fault(TemperatureView trace, ConductionRegion region,
+                                  std::size_t slot, std::size_t width, std::size_t i, float actual) {
+    const auto x = i % width, y = i / width;
+    if (!trace.values || x < region.x0 || x >= region.x1 || y < region.y0 || y >= region.y1)
+        return no_fault;
+    const auto offset = (y - region.y0) * (region.x1 - region.x0) + (x - region.x0);
+    const float expected = trace.values[offset];
+#if defined(__CUDA_ARCH__)
+    const bool equal = __float_as_uint(actual) == __float_as_uint(expected);
+#else
+    const bool equal = std::bit_cast<std::uint32_t>(actual) == std::bit_cast<std::uint32_t>(expected);
+#endif
+    const double delta = static_cast<double>(actual) - expected;
+    if (actual >= 0 && actual <= FLT_MAX &&
+        (trace.strict ? equal : (delta >= -trace.limit && delta <= trace.limit))) return no_fault;
+    // Cell indices are strictly below UINT32_MAX, so field seven cannot alias no_fault.
+    return (static_cast<FaultKey>(slot) << 35) | (static_cast<FaultKey>(i) << 3) | 7;
+}
+
 inline void check_batch_result(FaultKey key, std::size_t width) {
     if (key == no_fault) return;
-    constexpr const char* fields[] = {"temperature", "capacity", "right", "above", "mass", "transition_branch", "transition_target"};
+    constexpr const char* fields[] = {"temperature", "capacity", "right", "above", "mass", "transition_branch", "transition_target", "temperature_delta"};
     const auto index = static_cast<std::uint32_t>(key >> 3);
-    if (!width || (key & 7) >= 7) throw std::logic_error("invalid batch fault key");
+    if (!width || index == UINT32_MAX) throw std::logic_error("invalid batch fault key");
     throw std::runtime_error("batch slot=" + std::to_string(key >> 35) +
                              " cell=(" + std::to_string(index % width) + "," +
                              std::to_string(index / width) + ") field=" + fields[key & 7]);

@@ -141,7 +141,8 @@ __global__ void conduct_local(const ConductionCell* input, ConductionCell* outpu
                               const TransitionRule* table, std::uint32_t elements,
                               std::size_t width, std::size_t size, ConductionRegion region,
                               std::uint32_t* marks, std::uint32_t batch,
-                              const BatchEvent* events, std::size_t count, std::size_t slot, FaultKey* first) {
+                              const BatchEvent* events, std::size_t count, std::size_t slot, FaultKey* first,
+                              TemperatureView temperatures) {
     const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= size) return;
     const auto choice = conduct_local_cell(input, output, materials, specific_heat, table, elements,
@@ -149,6 +150,8 @@ __global__ void conduct_local(const ConductionCell* input, ConductionCell* outpu
     if (first) {
         const auto key = event_fault(slot, i, choice, events, count);
         if (key != no_fault) atomicMin(first, key);
+        const auto drift = temperature_fault(temperatures, region, slot, width, i, output[i].temperature);
+        if (drift != no_fault) atomicMin(first, drift);
     }
 }
 
@@ -302,18 +305,32 @@ void CudaConduction::advance_local_checked(std::span<const ConductionRegion> sch
 }
 
 void CudaConduction::compare_local_events(std::span<const ConductionRegion> schedule,
-                                          std::span<const BatchEvent> expected) {
+                                          std::span<const BatchEvent> expected,
+                                          std::optional<TemperatureTrace> temperatures) {
     validate_events(expected, schedule, width_, size_, elements_);
+    TemperatureView view;
+    float* samples = nullptr;
+    if (temperatures) {
+        validate_temperatures(*temperatures, schedule, width_, size_ / width_);
+        if (!temperatures->values.empty())
+            check(cudaMalloc(&samples, temperatures->values.size_bytes()), "allocate temperature trace");
+        view = {samples, temperatures->strict, temperatures->limit};
+    }
+    std::unique_ptr<float, decltype(&cudaFree)> storage(samples, &cudaFree);
+    if (samples)
+        check(cudaMemcpy(samples, temperatures->values.data(), temperatures->values.size_bytes(),
+                         cudaMemcpyHostToDevice), "upload temperature trace");
     BatchEvent* data = nullptr;
     if (!expected.empty()) check(cudaMalloc(&data, expected.size_bytes()), "allocate batch events");
     std::unique_ptr<BatchEvent, decltype(&cudaFree)> owner(data, &cudaFree);
     if (data) check(cudaMemcpy(data, expected.data(), expected.size_bytes(), cudaMemcpyHostToDevice),
                     "upload reference events");
-    run_local(schedule, true, data, expected.size(), true);
+    run_local(schedule, true, data, expected.size(), true, view);
 }
 
 void CudaConduction::run_local(std::span<const ConductionRegion> schedule, bool checked,
-                               const BatchEvent* events, std::size_t count, bool compare) {
+                               const BatchEvent* events, std::size_t count, bool compare,
+                               TemperatureView temperatures) {
     if (!local_only_) throw std::logic_error("local batch requires event-free resident materials");
     for (const auto region : schedule)
         if (!region.valid(width_, size_ / width_)) throw std::invalid_argument("invalid batch region");
@@ -333,8 +350,9 @@ void CudaConduction::run_local(std::span<const ConductionRegion> schedule, bool 
         begin_batch();
         conduct_local<<<blocks, 256>>>(current_, next_, materials_, specific_heat_, by_element_,
                                        elements_, width_, size_, region, marks_, batch_,
-                                       events, count, slot, compare ? fault_ : nullptr);
+                                       events, count, slot, compare ? fault_ : nullptr, temperatures);
         check(cudaGetLastError(), "launch local conduction");
+        if (temperatures.values) temperatures.values += area;
         const auto active = static_cast<unsigned>((area + 255) / 256);
         rebuild_marked<<<active, 256>>>(next_, materials_, rules_, by_element_, pairs_, elements_,
                                         width_, size_, region, marks_, batch_);
