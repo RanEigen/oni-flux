@@ -382,6 +382,54 @@ void check_batch_faults() {
     throw std::runtime_error("missed batch capacity overflow");
 }
 
+void check_transient_events() {
+    using namespace oni_flux;
+    // Deliberately overlapping thresholds: the second change undoes the first.
+    const TransitionRule table[] = {{0, 300, 0xffff, 1, true, true},
+                                    {310, 0, 0, 0xffff, true, true}};
+    const float cp[] = {1, 1};
+    const ConductionRegion schedule[] = {{}, {0, 0, 1, 1}, {0, 0, 1, 1}};
+    const BatchEvent expected[] = {{2, 0, {Transition::heating, 1}}, {3, 0, {Transition::cooling, 0}}};
+    validate_events(expected, schedule, 1, 1, 2);
+    const BatchEvent duplicate[] = {expected[0], expected[0]};
+    try {
+        validate_events(duplicate, schedule, 1, 1, 2);
+        throw std::runtime_error("duplicate reference accepted");
+    } catch (const std::invalid_argument&) {}
+    if ((event_fault(2, 0, {}, expected, 2) & 7) != 5 ||
+        (event_fault(2, 0, {Transition::heating, 0}, expected, 2) & 7) != 6)
+        throw std::runtime_error("missed missing or retargeted transition");
+
+    ConductionCell cell{305, 1, 0, 0};
+    ResidentMaterial material{1, 0};
+    FaultKey first = no_fault;
+    std::uint32_t mark = 0;
+    for (unsigned slot = 2; slot <= 3; ++slot) {
+        const auto old = cell;
+        const auto choice = conduct_local_cell(&old, &cell, &material, cp, table, 2, 1,
+                                                schedule[slot - 1], 0, &mark, slot);
+        if (event_fault(slot, 0, choice, expected, 2) != no_fault)
+            throw std::runtime_error("wrong transient trajectory");
+        first = std::min(first, event_fault(slot, 0, choice, nullptr, 0));
+    }
+    if (cell.temperature != 305 || material.element != 0 || cell.capacity != 1)
+        throw std::runtime_error("transient fixture did not reconverge");
+    try {
+#ifdef ONI_TEST_CUDA
+        const ContactPair pairs[4]{};
+        CudaConduction device(1, {&cell, 1}, {table, 1}, 2, {&material, 1}, cp, pairs, table);
+        device.compare_local_events(schedule, {});
+#else
+        check_batch_result(first, 1);
+#endif
+    } catch (const std::runtime_error& error) {
+        if (std::string_view(error.what()) != "batch slot=2 cell=(0,0) field=transition_branch") throw;
+        std::cout << "expected_divergence " << error.what() << '\n';
+        return;
+    }
+    throw std::runtime_error("missed transient event");
+}
+
 void check_insulation() {
     using namespace oni_flux;
     ContactMaterial a{1.37f, {1, 0.73f, 1}, 3, 0};
@@ -474,10 +522,20 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
         for (unsigned step = 0; step < 64; ++step)
             for (auto r : regions) schedule.push_back(r);
         schedule.insert(schedule.begin() + 1, ConductionRegion{2, 0, 2, 1});
+        auto oracle = cpu;
+        auto oracle_state = state;
+        std::vector<BatchEvent> trace;
+        for (std::size_t slot = 1; slot <= schedule.size(); ++slot) {
+            const auto balance = advance_phase_region(width, schedule[slot - 1], table, oracle_state, oracle);
+            for (const auto& c : balance.changes)
+                trace.push_back({static_cast<std::uint32_t>(slot), static_cast<std::uint32_t>(c.cell),
+                                 {c.branch, c.target}});
+        }
+        validate_events(trace, schedule, width, count, std::size(table));
 #ifdef ONI_TEST_CUDA
         CudaConduction queued(width, batched, rules, std::size(table), batch_materials,
                               specific_heat, pairs, by_element);
-        if (insulated) queued.advance_local_checked(schedule);
+        if (insulated) queued.compare_local_events(schedule, trace);
         else queued.advance_local(schedule);
         queued.download(batched);
         queued.download_materials(batch_materials);
@@ -490,9 +548,11 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
             const auto r = schedule[slot - 1];
             if (r.x0 == r.x1 || r.y0 == r.y1) continue;
             ++batch;
-            for (std::size_t i = 0; i < count; ++i)
-                conduct_local_cell(batched.data(), out.data(), batch_materials.data(), specific_heat,
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto choice = conduct_local_cell(batched.data(), out.data(), batch_materials.data(), specific_heat,
                                    by_element.data(), std::size(table), width, r, i, stamps.data(), batch);
+                check_batch_result(event_fault(slot, i, choice, trace.data(), trace.size()), width);
+            }
             for (auto y = r.y0; y < r.y1; ++y) {
                 for (auto x = r.x0; x < r.x1; ++x) {
                     const auto i = y * width + x;
@@ -900,6 +960,7 @@ int main(int argc, char** argv) {
         check_contact_ownership();
         check_insulation();
         check_batch_faults();
+        check_transient_events();
         coupled_candidate(limit, strict, false);
         coupled_candidate(limit, strict, true);
         coupled_candidate(limit, strict, true, true);

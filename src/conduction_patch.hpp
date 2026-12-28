@@ -51,21 +51,22 @@ inline bool can_batch_local(std::span<const ResidentMaterial> cells,
 #if defined(__CUDACC__)
 __host__ __device__
 #endif
-inline void conduct_local_cell(const ConductionCell* input, ConductionCell* output,
+inline TransitionChoice conduct_local_cell(const ConductionCell* input, ConductionCell* output,
                                ResidentMaterial* materials, const float* specific_heat,
                                const TransitionRule* table, std::uint32_t elements,
                                std::size_t width, ConductionRegion region, std::size_t i,
                                std::uint32_t* marks, std::uint32_t batch) {
     output[i] = input[i];
     const auto x = i % width, y = i / width;
-    if (x < region.x0 || x >= region.x1 || y < region.y0 || y >= region.y1) return;
+    if (x < region.x0 || x >= region.x1 || y < region.y0 || y >= region.y1) return {};
     output[i].temperature = ordered_conduction_cell(input, i, width, region);
     auto rule = table[materials[i].element];
     rule.occupied = materials[i].mass > 0;
     const auto choice = transition_choice(rule, output[i].temperature, elements);
-    if (choice.branch == Transition::none) return;
+    if (choice.branch == Transition::none) return {};
     apply_local_hit(output, materials, specific_heat, {static_cast<std::uint32_t>(i), choice});
     marks[i] = batch;
+    return choice;
 }
 
 // Keep the host-rounded log/exp path for a bare contact. For insulated edges

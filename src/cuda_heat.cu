@@ -4,6 +4,7 @@
 #include "heat_cell.hpp"
 #include "heat_step.hpp"
 
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -139,10 +140,16 @@ __global__ void conduct_local(const ConductionCell* input, ConductionCell* outpu
                               ResidentMaterial* materials, const float* specific_heat,
                               const TransitionRule* table, std::uint32_t elements,
                               std::size_t width, std::size_t size, ConductionRegion region,
-                              std::uint32_t* marks, std::uint32_t batch) {
+                              std::uint32_t* marks, std::uint32_t batch,
+                              const BatchEvent* events, std::size_t count, std::size_t slot, FaultKey* first) {
     const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < size) conduct_local_cell(input, output, materials, specific_heat, table, elements,
+    if (i >= size) return;
+    const auto choice = conduct_local_cell(input, output, materials, specific_heat, table, elements,
                                      width, region, i, marks, batch);
+    if (first) {
+        const auto key = event_fault(slot, i, choice, events, count);
+        if (key != no_fault) atomicMin(first, key);
+    }
 }
 
 __global__ void rebuild_marked(ConductionCell* cells, const ResidentMaterial* materials,
@@ -294,7 +301,19 @@ void CudaConduction::advance_local_checked(std::span<const ConductionRegion> sch
     run_local(schedule, true);
 }
 
-void CudaConduction::run_local(std::span<const ConductionRegion> schedule, bool checked) {
+void CudaConduction::compare_local_events(std::span<const ConductionRegion> schedule,
+                                          std::span<const BatchEvent> expected) {
+    validate_events(expected, schedule, width_, size_, elements_);
+    BatchEvent* data = nullptr;
+    if (!expected.empty()) check(cudaMalloc(&data, expected.size_bytes()), "allocate batch events");
+    std::unique_ptr<BatchEvent, decltype(&cudaFree)> owner(data, &cudaFree);
+    if (data) check(cudaMemcpy(data, expected.data(), expected.size_bytes(), cudaMemcpyHostToDevice),
+                    "upload reference events");
+    run_local(schedule, true, data, expected.size(), true);
+}
+
+void CudaConduction::run_local(std::span<const ConductionRegion> schedule, bool checked,
+                               const BatchEvent* events, std::size_t count, bool compare) {
     if (!local_only_) throw std::logic_error("local batch requires event-free resident materials");
     for (const auto region : schedule)
         if (!region.valid(width_, size_ / width_)) throw std::invalid_argument("invalid batch region");
@@ -313,7 +332,8 @@ void CudaConduction::run_local(std::span<const ConductionRegion> schedule, bool 
         if (!area) continue;
         begin_batch();
         conduct_local<<<blocks, 256>>>(current_, next_, materials_, specific_heat_, by_element_,
-                                       elements_, width_, size_, region, marks_, batch_);
+                                       elements_, width_, size_, region, marks_, batch_,
+                                       events, count, slot, compare ? fault_ : nullptr);
         check(cudaGetLastError(), "launch local conduction");
         const auto active = static_cast<unsigned>((area + 255) / 256);
         rebuild_marked<<<active, 256>>>(next_, materials_, rules_, by_element_, pairs_, elements_,
