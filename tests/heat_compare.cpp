@@ -20,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -112,6 +113,82 @@ void compare(std::size_t width, Grid t, const Grid& c, double dt, int steps, dou
               << " max_error_K=" << max_error << " max_relative_energy_drift=" << peak_drift << '\n';
 }
 
+// Diagnostics only. Neither relative error nor ULP distance relaxes the gate.
+struct TemperatureDrift {
+    struct Peak {
+        double value = 0;
+        std::size_t pass = 0, cell = 0;
+
+        void observe(double error, std::size_t p, std::size_t i) {
+            if (error > value) *this = {error, p, i};
+        }
+    };
+    Peak absolute, relative, ulps;
+
+    void observe(float reference, float actual, std::size_t pass, std::size_t cell) {
+        if (!std::isfinite(reference) || !std::isfinite(actual) || reference < 0 || actual < 0)
+            throw std::invalid_argument("invalid temperature for drift measurement");
+        if (actual == reference) return;
+        const double error = std::abs(double(actual) - reference);
+        absolute.observe(error, pass, cell);
+        relative.observe(reference == 0 ? std::numeric_limits<double>::infinity() : error / reference,
+                         pass, cell);
+        // Nonnegative binary32 encodings are monotone after collapsing signed zero.
+        const auto a = std::bit_cast<std::uint32_t>(reference) & 0x7fffffffu;
+        const auto b = std::bit_cast<std::uint32_t>(actual) & 0x7fffffffu;
+        ulps.observe(a > b ? a - b : b - a, pass, cell);
+    }
+
+    void print(std::size_t width) const {
+        const auto show = [width](const char* name, Peak p) {
+            std::cout << ' ' << name << '=' << p.value;
+            if (p.pass) std::cout << " pass=" << p.pass << " cell=(" << p.cell % width << ',' << p.cell / width << ')';
+        };
+        const auto precision = std::cout.precision(17);
+        show("peak_abs_K", absolute);
+        show("peak_relative", relative);
+        show("peak_ulp", ulps);
+        std::cout.precision(precision);
+    }
+};
+
+void check_threshold_drift() {
+    using namespace oni_flux;
+    TemperatureDrift boundary;
+    boundary.observe(-0.f, 0.f, 1, 0);
+    if (boundary.ulps.value != 0 || boundary.relative.value != 0)
+        throw std::runtime_error("signed zero drift");
+    boundary.observe(-0.f, std::numeric_limits<float>::denorm_min(), 2, 1);
+    if (boundary.ulps.value != 1 || !std::isinf(boundary.relative.value))
+        throw std::runtime_error("zero reference drift");
+    boundary.observe(std::nextafter(256.f, 0.f), 256.f, 3, 2);
+    if (boundary.ulps.value != 1 || boundary.ulps.pass != 2 || boundary.absolute.pass != 3)
+        throw std::runtime_error("binade boundary or peak tie");
+
+    // Intentional input perturbation, separate from backend parity checks.
+    std::array<ConductionCell, 2> baseline{{{300, 1, 1, 0}, {301, 1, 0, 0}}};
+    auto perturbed = baseline;
+    perturbed[1].temperature = std::nextafter(301.f, 300.f);
+    const auto step = [](auto& grid) {
+        const auto old = grid;
+        for (std::size_t i = 0; i < 2; ++i)
+            grid[i].temperature = ordered_conduction_cell(old.data(), i, 2, 2);
+    };
+    TemperatureDrift drift;
+    for (std::size_t pass = 1; pass <= 10000; ++pass) {
+        step(baseline);
+        step(perturbed);
+        for (std::size_t i = 0; i < 2; ++i)
+            drift.observe(baseline[i].temperature, perturbed[i].temperature, pass, i);
+    }
+    if (drift.absolute.pass != 1 || drift.absolute.cell != 0 || drift.ulps.value != 6554 ||
+        baseline[0].temperature != 300.2f || perturbed[0].temperature != 300.f)
+        throw std::runtime_error("unexpected conduction threshold trajectory");
+    std::cout << "host_sensitivity initial_ulp=1 passes=10000";
+    drift.print(2);
+    std::cout << " final_abs_K=" << double(baseline[0].temperature) - perturbed[0].temperature << '\n';
+}
+
 struct TransitionProbe {
     std::vector<oni_flux::TransitionRule> rules;
     std::uint32_t element_count = 0;
@@ -147,6 +224,7 @@ std::size_t run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>
     }
     CudaConduction device(width, cells, probe.rules, probe.element_count);
     auto result = cells;
+    TemperatureDrift drift;
     bool first = true;
 #else
     (void)limit;
@@ -231,7 +309,18 @@ std::size_t run_ordered(std::size_t width, std::vector<oni_flux::ConductionCell>
                           << ") field=temperature cpu_bits=" << a << " candidate_bits=" << b << '\n';
                 first = false;
             }
-            if (fail) throw std::runtime_error("ordered device temperature mismatch");
+            if (std::isfinite(actual) && actual >= 0) drift.observe(next[i], actual, step, i);
+            if (fail) {
+                drift.print(width);
+                std::cout << '\n';
+                throw std::runtime_error("ordered device temperature mismatch");
+            }
+        }
+
+        if (step == steps) {
+            std::cout << "ordered_drift passes=" << step;
+            drift.print(width);
+            std::cout << '\n';
         }
 #endif
         if (!regression) {
@@ -616,6 +705,7 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
 #endif
     std::size_t events = 0, records = 0, uploads = 0;
     bool first_bits = true;
+    TemperatureDrift drift;
     for (unsigned pass = 0; pass < 256; ++pass) {
         const auto region = regions[pass % 4];
         const auto expected = advance_phase_region(width, region, table, state, cpu);
@@ -718,7 +808,13 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
                           << " candidate_bits=" << bits(got.temperature) << '\n';
                 first_bits = false;
             }
-            if (fail) throw std::runtime_error("coupled temperature mismatch");
+            if (std::isfinite(got.temperature) && got.temperature >= 0)
+                drift.observe(ref.temperature, got.temperature, pass + 1, i);
+            if (fail) {
+                drift.print(width);
+                std::cout << '\n';
+                throw std::runtime_error("coupled temperature mismatch");
+            }
         }
     }
     if (lookup) {
@@ -746,6 +842,9 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
                             : lookup ? "resident_regions=256 events=" : "coupled_regions=256 events=")
               << events << " nonempty_batches=" << uploads
               << " patch_records=" << records << " payload_bytes=" << records * sizeof(ConductionPatch) << '\n';
+    std::cout << "coupled_drift passes=256";
+    drift.print(width);
+    std::cout << '\n';
 }
 
 // SHA-256 of little-endian float temperatures from the external sweep, not
@@ -999,6 +1098,7 @@ int main(int argc, char** argv) {
         check_contact_ownership();
         check_insulation();
         check_batch_faults();
+        check_threshold_drift();
         check_transient_events();
         coupled_candidate(limit, strict, false);
         coupled_candidate(limit, strict, true);
