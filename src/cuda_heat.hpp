@@ -77,6 +77,7 @@ private:
     std::uint32_t* marks_ = nullptr;
     std::uint32_t batch_ = 0;
     bool local_only_ = false;
+    bool rebuild_contacts_ = true;
     void begin_batch();
     FaultKey* fault_ = nullptr;
     void run_local(std::span<const ConductionRegion> schedule, bool checked,

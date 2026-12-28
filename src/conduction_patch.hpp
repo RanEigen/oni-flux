@@ -33,6 +33,13 @@ inline void apply_local_hit(ConductionCell* cells, ResidentMaterial* materials,
     cell.capacity = material.mass * specific_heat[material.element];
 }
 
+// Inspect every target, including rules not occupied in the initial grid.
+inline bool has_transition_targets(std::span<const TransitionRule> table) {
+    for (const auto& rule : table)
+        if (rule.lower != 0xffff || rule.higher != 0xffff) return true;
+    return false;
+}
+
 inline bool can_batch_local(std::span<const ResidentMaterial> cells,
                             std::span<const TransitionRule> table) {
     if (cells.empty() || table.empty()) return false;

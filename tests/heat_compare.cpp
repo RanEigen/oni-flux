@@ -189,6 +189,66 @@ void check_threshold_drift() {
     std::cout << " final_abs_K=" << double(baseline[0].temperature) - perturbed[0].temperature << '\n';
 }
 
+// Three isolated pairs. After the first pass all gaps are below 1 K.
+// Frozen binary32 outputs cross-checked against the external conduction sweep.
+void check_threshold_batch(bool strict, double limit) {
+    using namespace oni_flux;
+    constexpr std::size_t width = 6, passes = 10000;
+    const float below = std::nextafter(301.f, 300.f);
+    const float above = std::nextafter(301.f, 302.f);
+    std::array<ConductionCell, width> cells{{
+        {300, 1, 1, 0}, {below, 1, 0, 0}, {300, 1, 1, 0},
+        {301, 1, 0, 0}, {300, 1, 1, 0}, {above, 1, 0, 0}}};
+    const float expected[] = {300, below, 300.2f, 300.8f, 300.2f, 300.800018310546875f};
+    std::vector<float> samples;
+    samples.reserve(width * passes);
+    for (std::size_t i = 0; i < passes; ++i)
+        samples.insert(samples.end(), std::begin(expected), std::end(expected));
+
+    const TransitionRule inert{0, 0, 0xffff, 0xffff, true, true};
+    const TransitionRule table[] = {inert, inert};
+    auto active = inert;
+    active.higher = 0;
+    if (has_transition_targets(table) || !has_transition_targets({&active, 1}))
+        throw std::runtime_error("wrong static heating classification");
+    active.higher = 0xffff;
+    active.lower = 0;
+    active.occupied = false;
+    const TransitionRule mixed[] = {inert, active};
+    if (!has_transition_targets(mixed)) throw std::runtime_error("missed dormant cooling target");
+
+    ResidentMaterial materials[] = {{1, 0}, {1, 0}, {1, 1}, {1, 1}, {1, 0}, {1, 0}};
+    const float cp[] = {1, 1};
+    const std::vector<ConductionRegion> schedule(passes, {0, 0, width, 1});
+    const TemperatureTrace trace{samples, strict, limit};
+    validate_temperatures(trace, schedule, width, 1);
+#ifdef ONI_TEST_CUDA
+    const ContactPair pairs[] = {{1, 1, 1, 1}, {}, {}, {1, 1, 1, 1}};
+    const std::vector<TransitionRule> rules(width, inert);
+    CudaConduction device(width, cells, rules, 2, materials, cp, pairs, table);
+    device.compare_local_events(schedule, {}, trace);
+    device.download(cells);
+#else
+    std::uint32_t marks[width]{};
+    for (std::size_t slot = 1; slot <= passes; ++slot) {
+        const auto old = cells;
+        const auto region = schedule[slot - 1];
+        const TemperatureView view{samples.data() + (slot - 1) * width, strict, limit};
+        for (std::size_t i = 0; i < width; ++i) {
+            const auto choice = conduct_local_cell(old.data(), cells.data(), materials, cp,
+                                                   table, 2, width, region, i, marks, slot);
+            check_batch_result(event_fault(slot, i, choice, nullptr, 0), width);
+            check_batch_result(temperature_fault(view, region, slot, width, i, cells[i].temperature), width);
+        }
+    }
+#endif
+    for (std::size_t i = 0; i < width; ++i) {
+        if (cells[i].capacity != 1 || cells[i].above != 0 || cells[i].right != (i % 2 == 0))
+            throw std::runtime_error("static contact changed");
+    }
+    std::cout << "threshold_batch passes=" << passes << " samples=" << samples.size() << " events=0\n";
+}
+
 struct TransitionProbe {
     std::vector<oni_flux::TransitionRule> rules;
     std::uint32_t element_count = 0;
@@ -1099,6 +1159,7 @@ int main(int argc, char** argv) {
         check_insulation();
         check_batch_faults();
         check_threshold_drift();
+        check_threshold_batch(strict, limit);
         check_transient_events();
         coupled_candidate(limit, strict, false);
         coupled_candidate(limit, strict, true);

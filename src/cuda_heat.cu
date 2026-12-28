@@ -192,6 +192,7 @@ CudaConduction::CudaConduction(std::size_t width, std::span<const ConductionCell
         throw std::invalid_argument("invalid resident material dimensions");
     if (!pairs.empty() || !by_element.empty()) validate_pair_table(materials, elements, pairs, by_element);
     local_only_ = !pairs.empty() && can_batch_local(materials, by_element);
+    rebuild_contacts_ = has_transition_targets(by_element);
     try {
         check(cudaMalloc(&current_, initial.size_bytes()), "allocate conduction input");
         check(cudaMalloc(&next_, initial.size_bytes()), "allocate conduction output");
@@ -347,16 +348,18 @@ void CudaConduction::run_local(std::span<const ConductionRegion> schedule, bool 
         ++slot;
         const auto area = (region.x1 - region.x0) * (region.y1 - region.y0);
         if (!area) continue;
-        begin_batch();
+        if (rebuild_contacts_) begin_batch();
         conduct_local<<<blocks, 256>>>(current_, next_, materials_, specific_heat_, by_element_,
                                        elements_, width_, size_, region, marks_, batch_,
                                        events, count, slot, compare ? fault_ : nullptr, temperatures);
         check(cudaGetLastError(), "launch local conduction");
         if (temperatures.values) temperatures.values += area;
-        const auto active = static_cast<unsigned>((area + 255) / 256);
-        rebuild_marked<<<active, 256>>>(next_, materials_, rules_, by_element_, pairs_, elements_,
-                                        width_, size_, region, marks_, batch_);
-        check(cudaGetLastError(), "launch marked contacts");
+        if (rebuild_contacts_) {
+            const auto active = static_cast<unsigned>((area + 255) / 256);
+            rebuild_marked<<<active, 256>>>(next_, materials_, rules_, by_element_, pairs_, elements_,
+                                            width_, size_, region, marks_, batch_);
+            check(cudaGetLastError(), "launch marked contacts");
+        }
         std::swap(current_, next_);
         if (checked) {
             inspect_batch<<<blocks, 256>>>(current_, materials_, size_, slot, fault_);
