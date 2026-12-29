@@ -52,6 +52,27 @@ endfunction()
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(germ-merge-test tests/germ_merge.cpp)
+    target_include_directories(germ-merge-test PRIVATE src)
+    target_compile_features(germ-merge-test PRIVATE cxx_std_23)
+    target_compile_options(germ-merge-test PRIVATE -Wall -Wextra -Wpedantic -Werror -ffp-contract=off)
+    add_test(NAME germ-merge-host COMMAND germ-merge-test)
+
+    option(ONI_CUDA_GERM "Compare ordered game counter merges on CUDA" OFF)
+    if(ONI_CUDA_GERM)
+        enable_language(CUDA)
+        add_executable(germ-cuda-test tests/germ_merge.cpp src/germ_merge.cu)
+        target_include_directories(germ-cuda-test PRIVATE src)
+        target_compile_features(germ-cuda-test PRIVATE cxx_std_23)
+        target_compile_definitions(germ-cuda-test PRIVATE ONI_TEST_CUDA)
+        target_compile_options(germ-cuda-test PRIVATE
+            $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>
+            $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+        set_target_properties(germ-cuda-test PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+        add_test(NAME germ-merge-cuda COMMAND germ-cuda-test)
+        set_tests_properties(germ-merge-cuda PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+
     add_executable(heat-step-test src/heat_step.cpp tests/heat_step.cpp)
     target_include_directories(heat-step-test PRIVATE src)
     target_compile_features(heat-step-test PRIVATE cxx_std_23)
