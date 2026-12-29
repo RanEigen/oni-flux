@@ -537,6 +537,20 @@ void check_batch_faults() {
     throw std::runtime_error("missed batch capacity overflow");
 }
 
+#ifndef ONI_TEST_CUDA
+void check_host_energy(std::span<const oni_flux::ConductionCell> cells,
+                       oni_flux::EnergyTarget target, std::size_t slot) {
+    using namespace oni_flux;
+    double sums[energy_lanes];
+    for (unsigned lane = 0; lane < energy_lanes; ++lane)
+        sums[lane] = lane_energy(cells.data(), cells.size(), lane);
+    for (unsigned stride = energy_lanes / 2; stride; stride /= 2)
+        for (unsigned lane = 0; lane < stride; ++lane)
+            sums[lane] += sums[lane + stride];
+    check_batch_result(energy_fault(target, slot, sums[0]), 1);
+}
+#endif
+
 void check_transient_events() {
     using namespace oni_flux;
     // Deliberately overlapping thresholds: the second change undoes the first.
@@ -571,6 +585,31 @@ void check_transient_events() {
     }
     if (cell.temperature != 305 || material.element != 0 || cell.capacity != 1)
         throw std::runtime_error("transient fixture did not reconverge");
+    // The final total is correct. Only the second target is deliberately wrong.
+    const EnergyTarget energy[] = {{305, 0}, {304, 0}, {305, 0}};
+    validate_energy(energy, std::size(schedule));
+    try {
+        validate_energy(energy, 2);
+        throw std::runtime_error("wrong energy target count accepted");
+    } catch (const std::invalid_argument&) {}
+    if (energy_fault({1, 0.5}, 1, 1.5) != no_fault ||
+        energy_fault({1, 0}, max_checked_slots, 2) == no_fault ||
+        energy_fault({1, 0}, 1, std::numeric_limits<double>::quiet_NaN()) == no_fault)
+        throw std::runtime_error("energy fault boundary");
+    try {
+#ifdef ONI_TEST_CUDA
+        const ContactPair pairs[4]{};
+        CudaConduction device(1, {&cell, 1}, {table, 1}, 2, {&material, 1}, cp, pairs, table);
+        device.compare_local_events(schedule, expected, std::nullopt, energy);
+#else
+        const ConductionCell mid{intermediate, 1, 0, 0};
+        check_host_energy({&mid, 1}, energy[1], 2);
+#endif
+        throw std::runtime_error("missed transient energy error");
+    } catch (const std::runtime_error& error) {
+        if (std::string_view(error.what()) != "batch slot=2 field=energy_residual") throw;
+        std::cout << "expected_energy " << error.what() << '\n';
+    }
     // One ULP of injected error only at the intermediate temperature.
     const float samples[] = {std::nextafter(303.5f, 304.f), 305};
     const double gap = double(samples[0]) - 303.5;
@@ -768,11 +807,14 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
         auto oracle = cpu;
         CoupledEnergy batch_energy{CoupledEnergy::total(cpu)};
         auto oracle_state = state;
+        std::vector<EnergyTarget> targets;
         std::vector<BatchEvent> trace;
         std::vector<float> samples;
         for (std::size_t slot = 1; slot <= schedule.size(); ++slot) {
             const auto balance = advance_phase_region(width, schedule[slot - 1], table, oracle_state, oracle);
             batch_energy.advance(balance);
+            targets.push_back({static_cast<double>(batch_energy.initial + batch_energy.sources),
+                               static_cast<double>(batch_energy.initial * 1e-7L)});
             batch_energy.check(oracle, slot, "batch_cpu");
             const auto r = schedule[slot - 1];
             for (auto y = r.y0; y < r.y1; ++y)
@@ -781,6 +823,7 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
                 trace.push_back({static_cast<std::uint32_t>(slot), static_cast<std::uint32_t>(c.cell),
                                  {c.branch, c.target}});
         }
+        validate_energy(targets, schedule.size());
         validate_events(trace, schedule, width, count, std::size(table));
         const TemperatureTrace temperatures{samples, strict, limit};
         validate_temperatures(temperatures, schedule, width, count / width);
@@ -788,7 +831,7 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
 #ifdef ONI_TEST_CUDA
         CudaConduction queued(width, batched, rules, std::size(table), batch_materials,
                               specific_heat, pairs, by_element);
-        if (insulated) queued.compare_local_events(schedule, trace, temperatures);
+        if (insulated) queued.compare_local_events(schedule, trace, temperatures, targets);
         else queued.advance_local(schedule);
         queued.download(batched);
         queued.download_materials(batch_materials);
@@ -800,7 +843,10 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
         std::uint32_t batch = 0;
         for (std::size_t slot = 1; slot <= schedule.size(); ++slot) {
             const auto r = schedule[slot - 1];
-            if (r.x0 == r.x1 || r.y0 == r.y1) continue;
+            if (r.x0 == r.x1 || r.y0 == r.y1) {
+                if (insulated) check_host_energy(batched, targets[slot - 1], slot);
+                continue;
+            }
             ++batch;
             for (std::size_t i = 0; i < count; ++i) {
                 const auto choice = conduct_local_cell(batched.data(), out.data(), batch_materials.data(), specific_heat,
@@ -822,9 +868,11 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
             if (insulated) {
                 for (std::size_t i = 0; i < count; ++i)
                     check_batch_result(batch_fault(slot, i, batched[i], batch_materials[i]), width);
+                check_host_energy(batched, targets[slot - 1], slot);
             }
         }
 #endif
+        if (insulated) std::cout << "energy_slots=" << targets.size() << std::endl;
         std::cout << "batch_cpu_peak=" << batch_energy.peak << " slot=" << batch_energy.peak_slot;
         batch_energy.check(batched, schedule.size(), "batch_final");
         std::cout << " batch_energy_checked=1 slots=" << schedule.size() << std::endl;

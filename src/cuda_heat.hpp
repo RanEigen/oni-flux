@@ -53,7 +53,8 @@ public:
     // Diagnostic path only. One status readback at the end, no rollback on failure.
     void advance_local_checked(std::span<const ConductionRegion> schedule);
     void compare_local_events(std::span<const ConductionRegion> schedule, std::span<const BatchEvent> expected,
-                              std::optional<TemperatureTrace> temperatures = std::nullopt);
+                              std::optional<TemperatureTrace> temperatures = std::nullopt,
+                              std::span<const EnergyTarget> energy = {});
     // Commit only after the host has checked all hits and prepared the contact updates.
     void commit_local_hits(std::span<const ConductionPatch> patches);
     void download(std::span<ConductionCell> output) const;
@@ -82,7 +83,7 @@ private:
     FaultKey* fault_ = nullptr;
     void run_local(std::span<const ConductionRegion> schedule, bool checked,
                    const BatchEvent* events = nullptr, std::size_t count = 0, bool compare = false,
-                   TemperatureView temperatures = {});
+                   TemperatureView temperatures = {}, std::span<const EnergyTarget> energy = {});
 };
 
 } // namespace oni_flux

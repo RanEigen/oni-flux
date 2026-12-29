@@ -124,10 +124,47 @@ inline FaultKey temperature_fault(TemperatureView trace, ConductionRegion region
     return (static_cast<FaultKey>(slot) << 35) | (static_cast<FaultKey>(i) << 3) | 7;
 }
 
+struct EnergyTarget {
+    double expected, tolerance;
+};
+
+inline void validate_energy(std::span<const EnergyTarget> targets, std::size_t slots) {
+    if (!targets.empty() && targets.size() != slots)
+        throw std::invalid_argument("wrong energy target count");
+    for (auto t : targets)
+        if (!std::isfinite(t.expected) || !std::isfinite(t.tolerance) || t.tolerance < 0)
+            throw std::invalid_argument("invalid energy target");
+}
+
+inline constexpr unsigned energy_lanes = 256;
+
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+inline double lane_energy(const ConductionCell* cells, std::size_t size, unsigned lane) {
+    double sum = 0;
+    for (std::size_t i = lane; i < size; i += energy_lanes)
+        sum += static_cast<double>(cells[i].capacity) * cells[i].temperature;
+    return sum;
+}
+
+// UINT32_MAX is outside the grid. Aggregate failures sort after every cell
+// of the same slot. Use field zero so the last slot cannot alias no_fault.
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+inline FaultKey energy_fault(EnergyTarget target, std::size_t slot, double total) {
+    const double delta = total - target.expected;
+    if (delta >= -target.tolerance && delta <= target.tolerance) return no_fault;
+    return (static_cast<FaultKey>(slot) << 35) | (static_cast<FaultKey>(UINT32_MAX) << 3);
+}
+
 inline void check_batch_result(FaultKey key, std::size_t width) {
     if (key == no_fault) return;
     constexpr const char* fields[] = {"temperature", "capacity", "right", "above", "mass", "transition_branch", "transition_target", "temperature_delta"};
     const auto index = static_cast<std::uint32_t>(key >> 3);
+    if (index == UINT32_MAX && (key & 7) == 0)
+        throw std::runtime_error("batch slot=" + std::to_string(key >> 35) + " field=energy_residual");
     if (!width || index == UINT32_MAX) throw std::logic_error("invalid batch fault key");
     throw std::runtime_error("batch slot=" + std::to_string(key >> 35) +
                              " cell=(" + std::to_string(index % width) + "," +

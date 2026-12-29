@@ -128,6 +128,24 @@ __global__ void scatter_contacts(ConductionCell* current, TransitionRule* rules,
     apply_conduction_patch(current, rules, patches[i]);
 }
 
+// Diagnostic only. One block gives a fixed binary tree without a global
+// floating-point atomic or an intermediate host synchronization.
+__global__ void inspect_energy(const ConductionCell* cells, std::size_t size,
+                               std::size_t slot, EnergyTarget target, FaultKey* first) {
+    __shared__ double sums[energy_lanes];
+    const auto lane = threadIdx.x;
+    sums[lane] = lane_energy(cells, size, lane);
+    __syncthreads();
+    for (unsigned stride = energy_lanes / 2; stride; stride /= 2) {
+        if (lane < stride) sums[lane] += sums[lane + stride];
+        __syncthreads();
+    }
+    if (!lane) {
+        const auto key = energy_fault(target, slot, sums[0]);
+        if (key != no_fault) atomicMin(first, key);
+    }
+}
+
 __global__ void inspect_batch(const ConductionCell* cells, const ResidentMaterial* materials,
                               std::size_t size, std::size_t slot, FaultKey* first) {
     const auto i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -307,7 +325,9 @@ void CudaConduction::advance_local_checked(std::span<const ConductionRegion> sch
 
 void CudaConduction::compare_local_events(std::span<const ConductionRegion> schedule,
                                           std::span<const BatchEvent> expected,
-                                          std::optional<TemperatureTrace> temperatures) {
+                                          std::optional<TemperatureTrace> temperatures,
+                                          std::span<const EnergyTarget> energy) {
+    validate_energy(energy, schedule.size());
     validate_events(expected, schedule, width_, size_, elements_);
     TemperatureView view;
     float* samples = nullptr;
@@ -326,12 +346,12 @@ void CudaConduction::compare_local_events(std::span<const ConductionRegion> sche
     std::unique_ptr<BatchEvent, decltype(&cudaFree)> owner(data, &cudaFree);
     if (data) check(cudaMemcpy(data, expected.data(), expected.size_bytes(), cudaMemcpyHostToDevice),
                     "upload reference events");
-    run_local(schedule, true, data, expected.size(), true, view);
+    run_local(schedule, true, data, expected.size(), true, view, energy);
 }
 
 void CudaConduction::run_local(std::span<const ConductionRegion> schedule, bool checked,
                                const BatchEvent* events, std::size_t count, bool compare,
-                               TemperatureView temperatures) {
+                               TemperatureView temperatures, std::span<const EnergyTarget> energy) {
     if (!local_only_) throw std::logic_error("local batch requires event-free resident materials");
     for (const auto region : schedule)
         if (!region.valid(width_, size_ / width_)) throw std::invalid_argument("invalid batch region");
@@ -343,11 +363,19 @@ void CudaConduction::run_local(std::span<const ConductionRegion> schedule, bool 
         inspect_batch<<<blocks, 256>>>(current_, materials_, size_, 0, fault_);
         check(cudaGetLastError(), "inspect initial batch grid");
     }
+    const auto check_energy = [&](std::size_t slot) {
+        if (energy.empty()) return;
+        inspect_energy<<<1, energy_lanes>>>(current_, size_, slot, energy[slot - 1], fault_);
+        check(cudaGetLastError(), "inspect batch energy");
+    };
     std::size_t slot = 0;
     for (const auto region : schedule) {
         ++slot;
         const auto area = (region.x1 - region.x0) * (region.y1 - region.y0);
-        if (!area) continue;
+        if (!area) {
+            check_energy(slot);
+            continue;
+        }
         if (rebuild_contacts_) begin_batch();
         conduct_local<<<blocks, 256>>>(current_, next_, materials_, specific_heat_, by_element_,
                                        elements_, width_, size_, region, marks_, batch_,
@@ -361,6 +389,7 @@ void CudaConduction::run_local(std::span<const ConductionRegion> schedule, bool 
             check(cudaGetLastError(), "launch marked contacts");
         }
         std::swap(current_, next_);
+        check_energy(slot);
         if (checked) {
             inspect_batch<<<blocks, 256>>>(current_, materials_, size_, slot, fault_);
             check(cudaGetLastError(), "inspect batch grid");

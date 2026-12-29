@@ -207,6 +207,14 @@ cpu_energy_residual 等于 CPU 末态与初态的容量加权温度总和之差�
 
 每次 advance_phase_region 返回限温补入、限温移除及相变的容量项和温度项。net_energy_input() 把前两项之差与后两项相加。仅在区域成功提交后计入累计量 D。固定合成输入沿用 10000 轮联合回归的门槛，要求 |Σ CT − E₀ − D| / E₀ ≤ 1e-7，初始总量为零时改用绝对残差。非有限结果拒绝。温度容差不会放宽此门槛。相变项只描述当前局部规则的影响，不能证明包含潜热的物理守恒。
 
-逐次回读路径用候选网格核对 CPU 参考的累计 D，coupled_energy_peak 报告 256 次更新中的峰值和首次达到它的 pass。批次在第 2 项插入空区域，batch_cpu_peak 覆盖 257 个 CPU 参考调度项。常驻批次只核对末态总量，不增加设备回读。batch_final 的 slot 仅表示检查位置，不能推断设备批内首次偏差。逐次检查超限时报路径、slot 和 field=energy_residual，逐格检查独立保留。
+逐次回读路径用候选网格核对 CPU 参考的累计 D，coupled_energy_peak 报告 256 次更新中的峰值和首次达到它的 pass。批次在第 2 项插入空区域，batch_cpu_peak 覆盖 257 个 CPU 参考调度项。未启用批内能量检查的常驻批次只核对末态总量，不增加设备回读。batch_final 的 slot 仅表示检查位置，不能推断设备批内首次偏差。逐次检查超限时报路径、slot 和 field=energy_residual，逐格检查独立保留。
 
 沿用 heat-cell-host 和两项 heat-cuda 测试。双格回归的限温净输入为 −1，相变容量项为 20000、温度项为 −6。首轮残差应为零，之后人为将第一格升高 1 K，应输出 expected_fault fixture slot=2 field=energy_residual。普通和绝热两组均应有 batch_energy_checked=1 slots=257。设备须实际通过，跳过不计。
+
+## 显存常驻批内能量检查
+
+compare_local_events 的可选末参数接收逐项 EnergyTarget。空表关闭能量检查，否则每项都要有有限的目标总能量和非负有限的绝对容差，包括空区域。绝热案例使用 CPU 的 E₀ + D 和 E₀ × 1e-7，均转换为 double。普通案例保留原异步路径。初态仍由调用方保证相同。
+
+开启检查时每项额外发射一个单块 Kernel，目标和容差以值传参。256 个线程分别跨步累加全网格的 double(C) × T，再在共享内存按固定二叉树求和。宿主测试复现同一顺序。这个和与 long double 逐格参考在临界处可能存在舍入差异。此路径仅供诊断，每项都扫描全网格，不用于性能测量。
+
+超差与逐格异常共用批末一次回读的 8 字节首错键。总量异常使用保留索引 UINT32_MAX 和字段 0，排在同项全部格子之后，不虚构坐标。单格相变回归在第 2 项故意把目标从 303.5 改为 304，第 3 项恢复正确总量 305。执行 ctest --test-dir build-heat -R '^heat-cuda-' -V，两项均需实际通过，包含 backend=cuda、expected_energy batch slot=2 field=energy_residual 和 energy_slots=257。宿主回归不能代替设备验收。
