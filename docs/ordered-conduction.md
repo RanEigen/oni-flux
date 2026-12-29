@@ -202,3 +202,11 @@ threshold_batch 把三对单位热容格串成单行，元素编号依次为 0�
 cpu_energy_residual 等于 CPU 末态与初态的容量加权温度总和之差减去净限温输入。残差包含舍入及求和影响，不设额外放宽。backend_energy_gap 是当前后端末态总量减去 CPU 末态总量，宿主自比为零。设备不写这份 CPU 账本。总量相同仍可能存在逐格差异。仅适用于固定热容量导热，不包括相变或其他源汇。
 
 运行 `ctest --test-dir build -R '^heat-first-frame$' -V`。合成双格热容量为 8 和 16，温度为 0.5 和 10001 K，界面热导为零。预期末温为 1 和 10000 K，补入 4、移除 16、净变化 −12、残差为零。固定版本 oni-sim-vanilla 的 StepConduction 最小适配器使用等效热容量及零界面系数，末温逐位相同。该核对不涉及真实材料解析或原版运行。
+
+## 连续导热与局部相变的累计残差
+
+每次 advance_phase_region 返回限温补入、限温移除及相变的容量项和温度项。net_energy_input() 把前两项之差与后两项相加。仅在区域成功提交后计入累计量 D。固定合成输入沿用 10000 轮联合回归的门槛，要求 |Σ CT − E₀ − D| / E₀ ≤ 1e-7，初始总量为零时改用绝对残差。非有限结果拒绝。温度容差不会放宽此门槛。相变项只描述当前局部规则的影响，不能证明包含潜热的物理守恒。
+
+逐次回读路径用候选网格核对 CPU 参考的累计 D，coupled_energy_peak 报告 256 次更新中的峰值和首次达到它的 pass。批次在第 2 项插入空区域，batch_cpu_peak 覆盖 257 个 CPU 参考调度项。常驻批次只核对末态总量，不增加设备回读。batch_final 的 slot 仅表示检查位置，不能推断设备批内首次偏差。逐次检查超限时报路径、slot 和 field=energy_residual，逐格检查独立保留。
+
+沿用 heat-cell-host 和两项 heat-cuda 测试。双格回归的限温净输入为 −1，相变容量项为 20000、温度项为 −6。首轮残差应为零，之后人为将第一格升高 1 K，应输出 expected_fault fixture slot=2 field=energy_residual。普通和绝热两组均应有 batch_energy_checked=1 slots=257。设备须实际通过，跳过不计。

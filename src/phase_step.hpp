@@ -39,6 +39,11 @@ struct PhaseBalance {
     long double capacity_delta_energy = 0;
     long double temperature_delta_energy = 0;
     std::vector<PhaseChange> changes;
+    ClampEnergy clamps;
+
+    [[nodiscard]] long double net_energy_input() const {
+        return capacity_delta_energy + temperature_delta_energy + clamps.added - clamps.removed;
+    }
 };
 
 // Apply at most one transition per cell, immediately after a conduction pass.
@@ -133,13 +138,15 @@ inline PhaseBalance advance_phase_region(std::size_t width, ConductionRegion reg
     }
     prepare_contacts(width, snapshot, contacts);
     auto next = snapshot;
+    ClampEnergy clamps;
     for (auto y = region.y0; y < region.y1; ++y) {
         for (auto x = region.x0; x < region.x1; ++x) {
             const auto i = y * width + x;
-            next[i].temperature = ordered_conduction_cell(snapshot.data(), i, width, region);
+            next[i].temperature = ordered_conduction_cell(snapshot.data(), i, width, region, &clamps);
         }
     }
     auto balance = phase_step(width, region, table, state, next);
+    balance.clamps = clamps;
     std::copy(next.begin(), next.end(), heat.begin());
     return balance;
 }

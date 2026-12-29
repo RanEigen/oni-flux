@@ -255,7 +255,7 @@ void coupled_regions() {
     // Fixed external reference run in docs/ordered-conduction.md.
     std::vector<PhaseCell> state;
     std::vector<ConductionCell> grid;
-    long double initial = 0, phase_delta = 0, peak = 0;
+    long double initial = 0, net_input = 0, peak = 0;
     for (unsigned i = 0; i < 31 * 17; ++i) {
         const auto element = static_cast<std::uint16_t>(i % 2);
         const float mass = (i % 13) * 0.25f, temperature = 240 + (i * 71 % 1200) / 10.f;
@@ -270,10 +270,10 @@ void coupled_regions() {
     for (unsigned pass = 0; pass < 10000; ++pass) {
         const auto result = advance_phase_region(31, regions[pass % 4], table, state, grid);
         changes += result.changes.size();
-        phase_delta += result.capacity_delta_energy + result.temperature_delta_energy;
+        net_input += result.net_energy_input();
         long double total = 0;
         for (const auto& c : grid) total += static_cast<long double>(c.capacity) * c.temperature;
-        const auto residual = std::abs(total - initial - phase_delta) / initial;
+        const auto residual = std::abs(total - initial - net_input) / initial;
         if (!(residual <= 1e-7L))
             throw std::runtime_error("coupled energy residual at pass " + std::to_string(pass + 1));
         peak = std::max(peak, residual);

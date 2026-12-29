@@ -633,6 +633,65 @@ void check_insulation() {
     }
 }
 
+// The fixed coupled fixtures use a cumulative 1e-7 relative energy budget.
+// Compare both backends to the same CPU sources, including phase adjustments.
+struct CoupledEnergy {
+    static long double total(std::span<const oni_flux::ConductionCell> cells) {
+        long double sum = 0;
+        for (const auto& cell : cells)
+            sum += static_cast<long double>(cell.capacity) * cell.temperature;
+        return sum;
+    }
+
+    long double initial, sources = 0, peak = 0;
+    std::size_t peak_slot = 0;
+
+    void advance(const oni_flux::PhaseBalance& balance) {
+        sources += balance.net_energy_input();
+    }
+
+    void check(std::span<const oni_flux::ConductionCell> cells, std::size_t slot,
+               std::string_view path) {
+        const auto residual = (total(cells) - initial) - sources;
+        const auto error = std::abs(residual) / (initial > 0 ? initial : 1);
+        if (!std::isfinite(error) || error > 1e-7L) {
+            throw std::runtime_error(std::string(path) + " slot=" + std::to_string(slot)
+                                     + " field=energy_residual");
+        }
+        if (error > peak) {
+            peak = error;
+            peak_slot = slot;
+        }
+    }
+};
+
+void check_coupled_sources() {
+    using namespace oni_flux;
+    const PhaseMaterial table[] = {
+        {2, {}, 0, 300, 0xffff, 1, false, true},
+        {4, {}, 0, 0, 0xffff, 0xffff, false, false}
+    };
+    PhaseCell state[] = {{1, 0, 255, false}, {1, 0, 255, false}};
+    ConductionCell cells[] = {{0.5f, 2, 0, 0}, {10001, 2, 0, 0}};
+    CoupledEnergy ledger{CoupledEnergy::total(cells)};
+    const auto balance = advance_phase_region(2, {0, 0, 2, 1}, table, state, cells);
+    if (balance.clamps.added != 1 || balance.clamps.removed != 2 ||
+        balance.capacity_delta_energy != 20000 || balance.temperature_delta_energy != -6)
+        throw std::runtime_error("wrong clamp or phase energy");
+    ledger.advance(balance);
+    ledger.check(cells, 1, "fixture");
+    if (ledger.peak != 0) throw std::runtime_error("inexact source accounting");
+    cells[0].temperature += 1;
+    try {
+        ledger.check(cells, 2, "fixture");
+    } catch (const std::runtime_error& e) {
+        if (std::string_view(e.what()) != "fixture slot=2 field=energy_residual") throw;
+        std::cout << "expected_fault " << e.what() << '\n';
+        return;
+    }
+    throw std::runtime_error("missed injected energy error");
+}
+
 void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = false) {
     using namespace oni_flux;
     const auto rejects = [](std::size_t first, std::size_t second) {
@@ -707,11 +766,14 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
             for (auto r : regions) schedule.push_back(r);
         schedule.insert(schedule.begin() + 1, ConductionRegion{2, 0, 2, 1});
         auto oracle = cpu;
+        CoupledEnergy batch_energy{CoupledEnergy::total(cpu)};
         auto oracle_state = state;
         std::vector<BatchEvent> trace;
         std::vector<float> samples;
         for (std::size_t slot = 1; slot <= schedule.size(); ++slot) {
             const auto balance = advance_phase_region(width, schedule[slot - 1], table, oracle_state, oracle);
+            batch_energy.advance(balance);
+            batch_energy.check(oracle, slot, "batch_cpu");
             const auto r = schedule[slot - 1];
             for (auto y = r.y0; y < r.y1; ++y)
                 for (auto x = r.x0; x < r.x1; ++x) samples.push_back(oracle[y * width + x].temperature);
@@ -763,18 +825,23 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
             }
         }
 #endif
+        std::cout << "batch_cpu_peak=" << batch_energy.peak << " slot=" << batch_energy.peak_slot;
+        batch_energy.check(batched, schedule.size(), "batch_final");
+        std::cout << " batch_energy_checked=1 slots=" << schedule.size() << std::endl;
     }
 #ifdef ONI_TEST_CUDA
     CudaConduction device(width, candidate, rules, std::size(table), resident, specific_heat, pairs, by_element);
 #else
     std::vector<std::uint32_t> marks(count);
 #endif
+    CoupledEnergy trajectory{CoupledEnergy::total(cpu)};
     std::size_t events = 0, records = 0, uploads = 0;
     bool first_bits = true;
     TemperatureDrift drift;
     for (unsigned pass = 0; pass < 256; ++pass) {
         const auto region = regions[pass % 4];
         const auto expected = advance_phase_region(width, region, table, state, cpu);
+        trajectory.advance(expected);
 #ifdef ONI_TEST_CUDA
         device.advance(region);
         device.download(candidate);
@@ -882,7 +949,10 @@ void coupled_candidate(double limit, bool strict, bool lookup, bool insulated = 
                 throw std::runtime_error("coupled temperature mismatch");
             }
         }
+        trajectory.check(candidate, pass + 1, "coupled");
     }
+    std::cout << "coupled_energy_peak=" << trajectory.peak << " pass=" << trajectory.peak_slot
+              << " net_sources=" << trajectory.sources << std::endl;
     if (lookup) {
         for (std::size_t i = 0; i < count; ++i) {
             const auto bits = [](float v) { return std::bit_cast<std::uint32_t>(v); };
@@ -1166,6 +1236,7 @@ int main(int argc, char** argv) {
         check_batch_faults();
         check_threshold_drift();
         check_threshold_batch(strict, limit);
+        check_coupled_sources();
         check_transient_events();
         coupled_candidate(limit, strict, false);
         coupled_candidate(limit, strict, true);
