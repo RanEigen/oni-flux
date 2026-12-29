@@ -1,4 +1,5 @@
-#include "germ_merge.hpp"
+#include "germ_events.hpp"
+#include "germ_frame.hpp"
 
 #include <iostream>
 #include <initializer_list>
@@ -7,13 +8,91 @@
 using namespace oni_flux;
 
 #ifdef ONI_TEST_CUDA
-int compare_cuda(const std::vector<GermCount>& cells, const std::vector<GermCount>& input,
-                 const std::vector<unsigned>& offsets, const std::vector<float>& weights,
-                 const std::vector<GermCount>& expected, const std::vector<unsigned>& faults);
+int compare_cuda(const std::vector<GermCount>& cells,
+                 const std::vector<std::vector<GermEvent>>& steps,
+                 const std::vector<float>& weights);
 #endif
+
+int check_stream(const std::vector<float>& weights) {
+    // Match the owned synthetic frame layout, with distinct first and last cells.
+    oni::native::FrameInputs frame;
+    frame.complete = true;
+    frame.files["visibility"].resize(6);
+    auto& bytes = frame.files["cells"];
+    bytes.resize(14 + 40 * 6);
+    auto* records = bytes.data() + 14 + 16 * 6;
+    for (unsigned i = 1; i < 5; ++i) records[i * 12] = 255;
+    records[0] = 1;
+    records[8] = 7;
+    records[68] = 44;
+    records[69] = 1;
+    const auto start = initial_germs(frame, 8);
+    const std::vector<std::vector<GermEvent>> steps{
+        {{4, {5, 1}}, {1, {2, 0}}, {5, {1, 0}}, {4, {2, 0}}, {1, {5, 1}}},
+        {},
+        {{5, {2, 0}}, {0, {2, 1}}, {4, {1, 1}}, {5, {0, 1}}, {0, {-1, 1}}, {0, {3, 1}}},
+        {{0, {1, 1}}, {5, {2, 0}}}
+    };
+    auto grid = start;
+
+    const GermEvent invalid[] = {{0, {2, 1}}, {6, {1, 0}}};
+    try {
+        apply_germ_events(grid, invalid, weights);
+        return 1;
+    } catch (const std::out_of_range&) {
+        if (grid != start) return 1;
+    }
+    for (std::size_t s = 0; s < steps.size(); ++s) {
+        const auto faults = apply_germ_events(grid, steps[s], weights);
+        const std::vector<unsigned> expected_faults = s == 2
+            ? std::vector<unsigned>{5, 0, 0, 0, 0, 4} : std::vector<unsigned>(6);
+        const std::vector<GermCount> expected{{s == 3 ? 8 : 7, 1}, {2, 0}, {0, 255},
+                                             {0, 255}, {s >= 2 ? 24 : 23, 1}, {s == 3 ? 303 : 301, 0}};
+        if (faults != expected_faults || grid != expected) {
+            std::cerr << "ordered event mismatch step=" << s + 1 << '\n';
+            return 1;
+        }
+    }
+    std::cout << "ordered_steps=4 faults_step3=4,5\n";
+#ifdef ONI_TEST_CUDA
+    return compare_cuda(start, steps, weights);
+#else
+    return 0;
+#endif
+}
+// Independent scheduling oracle: no sorting, offsets or inverse mapping.
+void check_serial_order(const std::vector<float>& weights) {
+    std::vector<GermCount> grid(31, {0, 255});
+    auto serial = grid;
+    unsigned seed = 20261230;
+    const auto next = [&] { return seed = seed * 1664525u + 1013904223u; };
+    for (unsigned step = 1; step <= 10000; ++step) {
+        const auto before = serial;
+        std::vector<unsigned> faults(grid.size());
+        GermEvent events[67];
+        for (unsigned i = 0; i < std::size(events); ++i) {
+            const auto cell = next() % 31;
+            const GermCount value{static_cast<int>(next() % 64), static_cast<std::uint8_t>(next() % 3)};
+            events[i] = {cell, value};
+            if (!faults[cell] && !merge_germs(serial[cell], value, weights.data(), weights.size())) {
+                faults[cell] = i + 1;
+                serial[cell] = before[cell];
+            }
+        }
+        const auto actual = apply_germ_events(grid, events, weights);
+        for (unsigned i = 0; i < grid.size(); ++i) {
+            if (actual[i] != faults[i] || grid[i] != serial[i])
+                throw std::runtime_error("serial mismatch step=" + std::to_string(step)
+                                         + " cell=" + std::to_string(i));
+        }
+    }
+    std::cout << "serial_steps=10000 events=670000\n";
+}
 
 int main() {
     const std::vector<float> weights{1, 2, 0.5f};
+    check_serial_order(weights);
+    if (const int status = check_stream(weights)) return status;
     std::vector<GermCount> cells, input, expected;
     std::vector<unsigned> offsets{0}, faults;
     const auto add = [&](GermCount start, std::initializer_list<GermCount> events,
@@ -64,6 +143,10 @@ int main() {
         }
     }
 #ifdef ONI_TEST_CUDA
-    return compare_cuda(cells, input, offsets, weights, expected, faults);
+    std::vector<std::vector<GermEvent>> steps(1);
+    for (unsigned i = 0; i < cells.size(); ++i)
+        for (unsigned j = offsets[i]; j < offsets[i + 1]; ++j)
+            steps.front().push_back({i, input[j]});
+    return compare_cuda(cells, steps, weights);
 #endif
 }
