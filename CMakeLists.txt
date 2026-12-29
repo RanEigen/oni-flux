@@ -50,6 +50,29 @@ function(enable_material_heat target header member)
         ONI_HEAT_HEADER="${header}" ONI_HEAT_SHA256="${fingerprint}" ONI_HEAT_MEMBER=${member})
 endfunction()
 
+function(add_germ_frame target header member)
+    if(NOT member MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+        message(FATAL_ERROR "Expected a single DiseaseCell count member name")
+    endif()
+    get_filename_component(header "${header}" REALPATH)
+    file(SHA256 "${header}" fingerprint)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${header}")
+    add_executable(${target} src/germ_frame.cpp src/frame_inputs.cpp)
+    target_compile_features(${target} PRIVATE cxx_std_23)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_definitions(${target} PRIVATE ONI_SIM_ABI_HEADER="${header}"
+        ONI_ABI_SHA256="${fingerprint}" ONI_GERM_COUNT_MEMBER=${member})
+    target_link_libraries(${target} PRIVATE OpenSSL::Crypto)
+endfunction()
+
+set(ONI_GERM_COUNT_MEMBER "" CACHE STRING "Verified signed DiseaseCell count field")
+if(ONI_GERM_COUNT_MEMBER)
+    if(NOT ONI_SIM_ABI_HEADER)
+        message(FATAL_ERROR "Game counter import requires ONI_SIM_ABI_HEADER")
+    endif()
+    add_germ_frame(oni-germ-frame "${ONI_SIM_ABI_HEADER}" "${ONI_GERM_COUNT_MEMBER}")
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(germ-merge-test tests/germ_merge.cpp)
@@ -124,6 +147,13 @@ if(BUILD_TESTING)
     set_tests_properties(sim-replay-reject-abi-layout PROPERTIES TIMEOUT 15)
     add_replay_tool(sim-replay-test "${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp" synthetic-fixture)
     add_executable(sim-replay-inputs tests/replay_inputs.cpp)
+    add_germ_frame(germ-frame-fixture tests/replay_abi_fixture.hpp fixtureCount)
+    add_test(NAME germ-frame COMMAND ${CMAKE_COMMAND}
+        -DWRITER=$<TARGET_FILE:sim-replay-inputs> -DVALIDATOR=$<TARGET_FILE:oni-validate-frame-inputs>
+        -DIMPORTER=$<TARGET_FILE:germ-frame-fixture>
+        -DABI_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-germ-frame
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_germ_frame.cmake)
     target_compile_features(sim-replay-inputs PRIVATE cxx_std_23)
     add_executable(heat-material-fixture src/heat_step.cpp src/frame_inputs.cpp tests/heat_compare.cpp)
     target_include_directories(heat-material-fixture PRIVATE src)

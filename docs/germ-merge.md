@@ -20,3 +20,17 @@ nix develop .#cuda --no-update-lock-file --command bash -c '
 ```
 
 设备必须实际 Passed 并输出 backend=cuda exact_cells=72020。退出 77 跳过不算通过。统一内存只用于正确性对照，未测性能。外部函数对照不代表原版验收。
+
+## 从离线首帧读取计数
+
+initial_germs 把已检查的首帧主格病菌数组按原格号转换成合并内核使用的 GermCount。保留有类型的零计数。当前实验拒绝负计数和空类型 255 携带的非零计数。此限制只作用于本入口。未解释其余字段，也未假设初始网格包含后续合并事件或权重。
+
+仅在同一 build 的私有元数据已核实后设置 HEADER 和 COUNT_MEMBER。要求 DiseaseCell 长 12 字节，diseaseIdx 位于首字节，计数为独立的 int32_t 成员。合成测试的 fixtureCount 不代表真实布局。CHECK 为现有首帧检查报告的 SHA-256，ABI_SHA 为头文件的 SHA-256。输入和输出均留在私有目录。
+
+```sh
+cmake -S . -B build-germ -G Ninja -DONI_SIM_ABI_HEADER="$HEADER" -DONI_GERM_COUNT_MEMBER="$COUNT_MEMBER"
+cmake --build build-germ --target oni-germ-frame
+build-germ/oni-germ-frame "$FRAME" "$CHECK" "$ABI_SHA"
+```
+
+相同输入重复运行应得到相同 cells、total 和 counters_sha256。摘要依次包含宽高（各 4 字节小端）、每格类型（1 字节）及计数（4 字节小端），不包含结构填充。此入口只读初态，physics_steps_verified 必须为 0。默认构建的 germ-frame 测试使用独立合成输入，无须游戏或私有头。
