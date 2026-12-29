@@ -30,7 +30,8 @@ std::uint64_t sequence(std::string_view line) {
 }
 }
 
-FrameInputs oni::native::read_frame_inputs(const std::filesystem::path& directory, bool require_calls) {
+FrameInputs oni::native::read_frame_inputs(const std::filesystem::path& directory, bool require_calls,
+                                                FrameScope scope) {
     FrameInputs result;
     auto& files = result.files;
     for (auto name : {"elements", "diseases", "cells", "frame", "visibility"})
@@ -121,9 +122,14 @@ FrameInputs oni::native::read_frame_inputs(const std::filesystem::path& director
         require(value > previous, "missing or reordered input in capture trace");
         previous = value;
     }
-    const bool complete = unsupported == 0 && invalid_indices == 0 && nonfinite == 0 &&
-        positive_time && positive_region && region_bounds_valid && frame.size() == 28;
-    if (require_calls) require(calls == 6 && complete, "incomplete first-frame inputs");
+    const bool valid = unsupported == 0 && invalid_indices == 0 && nonfinite == 0 &&
+        positive_time && positive_region && region_bounds_valid;
+    // Preserve the original report and native replay gate for multi-record inputs.
+    const bool complete = valid && frame.size() == 28;
+    if (require_calls) {
+        const bool regions = scope == FrameScope::conduction_regions && valid && !result.batch[4];
+        require(calls == 6 && (complete || regions), "incomplete first-frame inputs");
+    }
     std::ostringstream report;
     report << "{\"format\":\"oni-first-frame-input-check-v1\",\"status\":\"structurally-checked\","
            << "\"known_inputs_complete\":" << (complete ? "true" : "false") << ','
