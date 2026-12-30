@@ -16,7 +16,7 @@ struct Cell {
     unsigned char properties, insulation, strengthInfo, reserved[3];
     float temperature, mass;
 };
-struct DiseaseCell { unsigned char diseaseIdx, opaque[11]; };
+struct DiseaseCell { unsigned char diseaseIdx, opaque[7]; std::int32_t fixtureCount; };
 struct SimBackwall { std::uint16_t elementIdx; unsigned char opaque[10]; };
 struct NewGameFrame { float elapsedSeconds; unsigned char opaque[24]; };
 struct GameDataUpdate { std::int32_t numFramesProcessed; };

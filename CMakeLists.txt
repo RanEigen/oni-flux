@@ -50,8 +50,52 @@ function(enable_material_heat target header member)
         ONI_HEAT_HEADER="${header}" ONI_HEAT_SHA256="${fingerprint}" ONI_HEAT_MEMBER=${member})
 endfunction()
 
+function(add_germ_frame target header member)
+    if(NOT member MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+        message(FATAL_ERROR "Expected a single DiseaseCell count member name")
+    endif()
+    get_filename_component(header "${header}" REALPATH)
+    file(SHA256 "${header}" fingerprint)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${header}")
+    add_executable(${target} src/germ_frame.cpp src/frame_inputs.cpp)
+    target_compile_features(${target} PRIVATE cxx_std_23)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_definitions(${target} PRIVATE ONI_SIM_ABI_HEADER="${header}"
+        ONI_ABI_SHA256="${fingerprint}" ONI_GERM_COUNT_MEMBER=${member})
+    target_link_libraries(${target} PRIVATE OpenSSL::Crypto)
+endfunction()
+
+set(ONI_GERM_COUNT_MEMBER "" CACHE STRING "Verified signed DiseaseCell count field")
+if(ONI_GERM_COUNT_MEMBER)
+    if(NOT ONI_SIM_ABI_HEADER)
+        message(FATAL_ERROR "Game counter import requires ONI_SIM_ABI_HEADER")
+    endif()
+    add_germ_frame(oni-germ-frame "${ONI_SIM_ABI_HEADER}" "${ONI_GERM_COUNT_MEMBER}")
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(germ-merge-test tests/germ_merge.cpp)
+    target_include_directories(germ-merge-test PRIVATE src)
+    target_compile_features(germ-merge-test PRIVATE cxx_std_23)
+    target_compile_options(germ-merge-test PRIVATE -Wall -Wextra -Wpedantic -Werror -ffp-contract=off)
+    add_test(NAME germ-merge-host COMMAND germ-merge-test)
+
+    option(ONI_CUDA_GERM "Compare ordered game counter merges on CUDA" OFF)
+    if(ONI_CUDA_GERM)
+        enable_language(CUDA)
+        add_executable(germ-cuda-test tests/germ_merge.cpp src/germ_merge.cu)
+        target_include_directories(germ-cuda-test PRIVATE src)
+        target_compile_features(germ-cuda-test PRIVATE cxx_std_23)
+        target_compile_definitions(germ-cuda-test PRIVATE ONI_TEST_CUDA)
+        target_compile_options(germ-cuda-test PRIVATE
+            $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>
+            $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+        set_target_properties(germ-cuda-test PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+        add_test(NAME germ-merge-cuda COMMAND germ-cuda-test)
+        set_tests_properties(germ-merge-cuda PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+
     add_executable(heat-step-test src/heat_step.cpp tests/heat_step.cpp)
     target_include_directories(heat-step-test PRIVATE src)
     target_compile_features(heat-step-test PRIVATE cxx_std_23)
@@ -103,6 +147,13 @@ if(BUILD_TESTING)
     set_tests_properties(sim-replay-reject-abi-layout PROPERTIES TIMEOUT 15)
     add_replay_tool(sim-replay-test "${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp" synthetic-fixture)
     add_executable(sim-replay-inputs tests/replay_inputs.cpp)
+    add_germ_frame(germ-frame-fixture tests/replay_abi_fixture.hpp fixtureCount)
+    add_test(NAME germ-frame COMMAND ${CMAKE_COMMAND}
+        -DWRITER=$<TARGET_FILE:sim-replay-inputs> -DVALIDATOR=$<TARGET_FILE:oni-validate-frame-inputs>
+        -DIMPORTER=$<TARGET_FILE:germ-frame-fixture>
+        -DABI_HEADER=${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_abi_fixture.hpp
+        -DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-germ-frame
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_germ_frame.cmake)
     target_compile_features(sim-replay-inputs PRIVATE cxx_std_23)
     add_executable(heat-material-fixture src/heat_step.cpp src/frame_inputs.cpp tests/heat_compare.cpp)
     target_include_directories(heat-material-fixture PRIVATE src)
