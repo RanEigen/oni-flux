@@ -1,3 +1,4 @@
+#include "germ_diffusion.hpp"
 #include "germ_events.hpp"
 #include "germ_frame.hpp"
 
@@ -89,10 +90,75 @@ void check_serial_order(const std::vector<float>& weights) {
     std::cout << "serial_steps=10000 events=670000\n";
 }
 
+#ifdef ONI_TEST_CUDA
+int compare_diffusion_cuda(const std::vector<GermCount>&, const std::vector<GermTile>&,
+                           GermRegion, std::uint8_t, unsigned);
+#endif
+
+int check_diffusion() {
+    // One anchor, two outgoing halo cells. Both edges see the original 80.
+    const GermRegion one{2, 0, 0, 1, 1};
+    GermCount pair[] = {{80, 0}, {0, 255}, {0, 255}, {0, 255}};
+    GermTile map[] = {{1, 1}, {0, 129}, {0, 1}, {0, 1}};
+    validate_diffusion(pair, map, one, 0);
+    const GermCount expected[] = {{60, 0}, {10, 0}, {10, 0}, {0, 255}};
+    for (unsigned i = 0; i < 4; ++i)
+        if (diffuse_counter(pair, map, one, i, 0) != expected[i]) return 1;
+    map[1].state = 2;
+    if (diffuse_counter(pair, map, one, 0, 0).count != 70 ||
+        diffuse_counter(pair, map, one, 1, 0).count != 0) return 1;
+    try {
+        validate_diffusion(pair, map, {2, 0, 0, 2, 1}, 0);
+        return 1;
+    } catch (const std::invalid_argument&) {}
+    pair[3] = {3, 1};
+    try {
+        validate_diffusion(pair, map, one, 0);
+        return 1;
+    } catch (const std::invalid_argument&) {}
+    const GermRegion region{31, 1, 1, 30, 16};
+    std::vector<GermCount> grid(31 * 17);
+    std::vector<GermTile> tiles(grid.size());
+    for (unsigned i = 0; i < grid.size(); ++i) {
+        const int count = i % 5 ? (i * 7919) % 100003 : 0;
+        grid[i] = {count, static_cast<std::uint8_t>(count ? 0 : 255)};
+        tiles[i] = {static_cast<float>(i % 11) / 10, static_cast<std::uint8_t>(i % 7 ? 129 : 2)};
+    }
+    validate_diffusion(grid, tiles, region, 0);
+    const auto initial = grid;
+    const auto total = [](const auto& cells) {
+        std::int64_t sum = 0;
+        for (auto c : cells) sum += c.count;
+        return sum;
+    };
+    const auto conserved = total(grid);
+    auto output = grid;
+    std::uint64_t digest = 0;
+    constexpr unsigned steps = 1000;
+    for (unsigned step = 0; step < steps; ++step) {
+        for (unsigned i = 0; i < grid.size(); ++i) {
+            const auto c = diffuse_counter(grid.data(), tiles.data(), region, i, 0);
+            if (c.count < 0 || c.id != (c.count ? 0 : 255)) return 1;
+            output[i] = c;
+            digest = digest * 1000003 + c.count * 256ULL + c.id;
+        }
+        grid.swap(output);
+        if (total(grid) != conserved) return 1;
+    }
+    if (digest != 17516835266724881840ULL || conserved != 20909455) return 1;
+    std::cout << "diffusion_steps=" << steps << " digest=" << digest << " total=" << conserved << '\n';
+#ifdef ONI_TEST_CUDA
+    return compare_diffusion_cuda(initial, tiles, region, 0, steps);
+#else
+    return 0;
+#endif
+}
+
 int main() {
     const std::vector<float> weights{1, 2, 0.5f};
     check_serial_order(weights);
     if (const int status = check_stream(weights)) return status;
+    if (const int status = check_diffusion()) return status;
     std::vector<GermCount> cells, input, expected;
     std::vector<unsigned> offsets{0}, faults;
     const auto add = [&](GermCount start, std::initializer_list<GermCount> events,

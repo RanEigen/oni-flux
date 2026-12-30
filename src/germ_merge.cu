@@ -1,4 +1,5 @@
 #include <cuda_runtime.h>
+#include "germ_diffusion.hpp"
 #include "germ_events.hpp"
 
 #include <algorithm>
@@ -10,6 +11,12 @@
 using namespace oni_flux;
 
 namespace {
+
+__global__ void diffuse_grid(const GermCount* input, GermCount* output, const GermTile* tiles,
+                             GermRegion region, unsigned size, std::uint8_t id) {
+    const auto i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < size) output[i] = diffuse_counter(input, tiles, region, i, id);
+}
 
 __global__ void merge_cells(GermCount* cells, unsigned size, const GermCount* input,
                             const unsigned* offsets, const float* weights, unsigned types,
@@ -71,6 +78,37 @@ int compare_cuda(const std::vector<GermCount>& cells,
         }
     }
     std::cout << "backend=cuda exact_cells=" << cells.size() << " steps=" << steps.size() << '\n';
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}
+
+int compare_diffusion_cuda(const std::vector<GermCount>& initial, const std::vector<GermTile>& tiles,
+                           GermRegion region, std::uint8_t id, unsigned steps) try {
+    validate_diffusion(initial, tiles, region, id);
+    auto current = managed_copy(initial);
+    auto next = managed_copy(initial);
+    auto map = managed_copy(tiles);
+    auto cpu = initial, output = initial;
+    for (unsigned step = 0; step < steps; ++step) {
+        diffuse_grid<<<(cpu.size() + 255) / 256, 256>>>(current.get(), next.get(), map.get(),
+                                                       region, cpu.size(), id);
+        check(cudaGetLastError());
+        check(cudaDeviceSynchronize());
+        for (unsigned i = 0; i < cpu.size(); ++i) {
+            output[i] = diffuse_counter(cpu.data(), tiles.data(), region, i, id);
+            if (next.get()[i] != output[i]) {
+                std::cerr << "step=" << step + 1 << " cell=(" << i % region.width << ','
+                          << i / region.width << ") field="
+                          << (next.get()[i].count != output[i].count ? "count" : "id") << '\n';
+                return 1;
+            }
+        }
+        cpu.swap(output);
+        current.swap(next);
+    }
+    std::cout << "cuda_diffusion_steps=" << steps << '\n';
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
