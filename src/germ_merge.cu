@@ -12,6 +12,14 @@ using namespace oni_flux;
 
 namespace {
 
+__global__ void mixed_grid(const GermCount* input, GermCount* output, const GermTile* tiles,
+                           GermRegion region, unsigned size, const float* weights, unsigned types,
+                           unsigned* faults) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < size)
+        faults[i] = diffuse_mixed(input, tiles, region, weights, types, i, output[i]);
+}
+
 __global__ void diffuse_grid(const GermCount* input, GermCount* output, const GermTile* tiles,
                              GermRegion region, unsigned size, std::uint8_t id) {
     const auto i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -109,6 +117,35 @@ int compare_diffusion_cuda(const std::vector<GermCount>& initial, const std::vec
         current.swap(next);
     }
     std::cout << "cuda_diffusion_steps=" << steps << '\n';
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}
+
+int compare_mixed_cuda(const std::vector<GermCount>& grid, const std::vector<GermTile>& tiles,
+                       GermRegion r, const std::vector<float>& weights,
+                       const std::vector<GermCount>& expected) try {
+    validate_mixed(grid, tiles, r, weights);
+    auto input = managed_copy(grid);
+    auto output = managed_copy(grid);
+    auto map = managed_copy(tiles);
+    auto table = managed_copy(weights);
+    auto errors = managed_copy(std::vector<unsigned>(grid.size(), ~0u));
+    mixed_grid<<<(grid.size() + 255) / 256, 256>>>(input.get(), output.get(), map.get(), r,
+                                                  grid.size(), table.get(), weights.size(), errors.get());
+    check(cudaGetLastError());
+    check(cudaDeviceSynchronize());
+    for (unsigned i = 0; i < grid.size(); ++i) {
+        const unsigned fault = errors.get()[i];
+        if (fault || output.get()[i] != expected[i]) {
+            std::cerr << "mixed step=1 cell=(" << i % r.width << ',' << i / r.width << ") field="
+                      << (fault ? "direction" : output.get()[i].id != expected[i].id ? "id" : "count")
+                      << " direction=" << fault << '\n';
+            return 1;
+        }
+    }
+    std::cout << "cuda_mixed_cells=" << grid.size() << '\n';
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

@@ -154,11 +154,68 @@ int check_diffusion() {
 #endif
 }
 
+#ifdef ONI_TEST_CUDA
+int compare_mixed_cuda(const std::vector<GermCount>&, const std::vector<GermTile>&, GermRegion,
+                       const std::vector<float>&, const std::vector<GermCount>&);
+#endif
+
+int check_mixed() {
+    const GermRegion r{31, 1, 1, 30, 16};
+    const std::vector<float> weights{1, 2, 0.5f};
+    std::vector<GermCount> grid(31 * 17, {0, 255});
+    std::vector<GermTile> tiles(grid.size(), {1, 1});
+    // Disjoint crosses. The centre sees all four sources in sweep order.
+    for (unsigned y = 2; y <= 14; y += 4) {
+        for (unsigned x = 2; x <= 28; x += 4) {
+            const unsigned c = y * r.width + x;
+            grid[c - r.width] = {16, 0};
+            grid[c - 1] = {40, 1};
+            grid[c + 1] = {24, 2};
+            grid[c + r.width] = {32, 1};
+            if (y > 2) tiles[c + 1].scale = 0.5f;
+            if (x > 2) tiles[c - 1].state = 2;
+        }
+    }
+    // Equal claims on a horizontal edge. The right cell donates.
+    grid[15 * 31 + 29] = {32, 0};
+    grid[15 * 31 + 30] = {16, 1};
+    validate_mixed(grid, tiles, r, weights);
+    auto out = grid;
+    std::uint64_t digest = 0;
+    for (unsigned i = 0; i < grid.size(); ++i) {
+        const auto fault = diffuse_mixed(grid.data(), tiles.data(), r, weights.data(), weights.size(), i, out[i]);
+        if (fault) {
+            std::cerr << "mixed cell=" << i << " direction=" << fault << '\n';
+            return 1;
+        }
+        digest = digest * 1000003 + out[i].count * 256ULL + out[i].id;
+    }
+    // Frozen against the pinned external pair sweep. Collision merges can
+    // change total count, so compare both fields rather than assuming conservation.
+    if (digest != 11805624773463874327ULL || out[64] != GermCount{4, 1} ||
+        out[494] != GermCount{138, 0} || out[495] != GermCount{14, 1}) return 1;
+
+    auto changed = grid;
+    changed[64] = {8, 1};
+    changed[33] = {192, 2};
+    changed[63] = {0, 255};
+    auto untouched = changed[64];
+    if (diffuse_mixed(changed.data(), tiles.data(), r, weights.data(), weights.size(),
+                      64, untouched) != 2 || untouched != changed[64]) return 1;
+    std::cout << "mixed_cells=" << grid.size() << " digest=" << digest << '\n';
+#ifdef ONI_TEST_CUDA
+    return compare_mixed_cuda(grid, tiles, r, weights, out);
+#else
+    return 0;
+#endif
+}
+
 int main() {
     const std::vector<float> weights{1, 2, 0.5f};
     check_serial_order(weights);
     if (const int status = check_stream(weights)) return status;
     if (const int status = check_diffusion()) return status;
+    if (const int status = check_mixed()) return status;
     std::vector<GermCount> cells, input, expected;
     std::vector<unsigned> offsets{0}, faults;
     const auto add = [&](GermCount start, std::initializer_list<GermCount> events,
