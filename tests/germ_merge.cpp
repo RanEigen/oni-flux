@@ -199,9 +199,20 @@ int check_mixed() {
     changed[64] = {8, 1};
     changed[33] = {192, 2};
     changed[63] = {0, 255};
-    auto untouched = changed[64];
-    if (diffuse_mixed(changed.data(), tiles.data(), r, weights.data(), weights.size(),
-                      64, untouched) != 2 || untouched != changed[64]) return 1;
+    GermCount signed_debit{13, 2};
+    if (!merge_germs_signed(signed_debit, {-1, 1}, weights.data(), weights.size()) ||
+        signed_debit != GermCount{41, 1}) return 1;
+    GermCount same_type_debit{13, 2};
+    if (!merge_germs_signed(same_type_debit, {-3, 2}, weights.data(), weights.size()) ||
+        same_type_debit != GermCount{10, 2}) return 1;
+    auto resolved = changed[64];
+    const auto direction = diffuse_mixed(changed.data(), tiles.data(), r, weights.data(),
+                                         weights.size(), 64, resolved);
+    if (direction != 0 || resolved != GermCount{4, 1}) {
+        std::cerr << "signed cross-type debit mismatch direction=" << direction
+                  << " count=" << resolved.count << " id=" << +resolved.id << '\\n';
+        return 1;
+    }
     std::cout << "mixed_cells=" << grid.size() << " digest=" << digest << '\n';
 #ifdef ONI_TEST_CUDA
     return compare_mixed_cuda(grid, tiles, r, weights, out);
