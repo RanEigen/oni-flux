@@ -42,6 +42,41 @@ inline bool merge_germs(GermCount& resident, GermCount incoming,
     return true;
 }
 
+
+// Signed debits are used by the pair sweep when a cell exports germs. This
+// mirrors MergeDiseaseCounts for a negative incoming count; event batches keep
+// using merge_germs and therefore remain nonnegative-only.
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline bool merge_germs_signed(GermCount& resident, GermCount incoming,
+                               const float* weights, unsigned types) {
+    if (incoming.count >= 0)
+        return merge_germs(resident, incoming, weights, types);
+    if (resident.count < 0 || incoming.id == 255) return false;
+    if (resident.id == incoming.id) {
+        const std::int64_t sum = static_cast<std::int64_t>(resident.count) + incoming.count;
+        if (sum < INT32_MIN || sum > INT32_MAX) return false;
+        resident.count = static_cast<std::int32_t>(sum);
+    } else if (resident.id == 255) {
+        resident = incoming;
+    } else {
+        if (resident.id >= types || incoming.id >= types) return false;
+        const float a = static_cast<float>(resident.count);
+        const float b = static_cast<float>(incoming.count);
+        const float lhs = weights[resident.id] * a;
+        const float rhs = weights[incoming.id] * b;
+        if (!(lhs >= 0 && lhs <= FLT_MAX && rhs >= -FLT_MAX && rhs < 0)) return false;
+        const float remainder = b - (lhs / rhs) * a;
+        if (!(remainder > -0x1p31f && remainder < 0x1p31f)) return false;
+        const auto n = static_cast<std::int32_t>(remainder);
+        if (n == INT32_MIN) return false;
+        if (n >= 0) resident.id = incoming.id;
+        resident.count = n < 0 ? -n : n;
+    }
+    return true;
+}
+
 // Offsets partition a stable, destination-grouped input. Zero indicates
 // success, otherwise the one-based source position. Roll back this cell only.
 #ifdef __CUDACC__
