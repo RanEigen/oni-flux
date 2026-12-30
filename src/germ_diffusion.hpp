@@ -107,10 +107,7 @@ inline bool gather_edge(GermCount& live, const GermCount* grid, const GermTile* 
     }
     if (!delta) return true;
     if (delta < 0) {
-        // A previous collision can replace the snapshot type. A signed
-        // cross-type debit is outside the nonnegative merge contract.
-        if (live.id != a.id) return false;
-        live.count += delta;
+        if (!merge_germs_signed(live, {delta, a.id}, weights, types)) return false;
     } else if (!merge_germs(live, {delta, b.id}, weights, types)) {
         return false;
     }
