@@ -210,7 +210,7 @@ int check_mixed() {
                                          weights.size(), 64, resolved);
     if (direction != 0 || resolved != GermCount{4, 1}) {
         std::cerr << "signed cross-type debit mismatch direction=" << direction
-                  << " count=" << resolved.count << " id=" << +resolved.id << '\\n';
+                  << " count=" << resolved.count << " id=" << +resolved.id << '\n';
         return 1;
     }
     std::cout << "mixed_cells=" << grid.size() << " digest=" << digest << '\n';
